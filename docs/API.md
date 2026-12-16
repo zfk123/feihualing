@@ -30,7 +30,7 @@
 | 1104 | OLD_PASSWORD_INCORRECT | 400 | 原密码不正确 |
 | 2001 | ROOM_NOT_FOUND | 404 | 房间不存在 |
 | 2002 | ROOM_FULL | 409 | 房间人数已满 |
-| 2003 | ROOM_NOT_WAITING | 409 | 房间不在等待状态（已开局/已结束/已关闭） |
+| 2003 | ROOM_NOT_WAITING | 409 | 房间不在等待状态（如已开局；对局结束或解散后房间记录已删除，返回 2001） |
 | 2004 | NOT_ROOM_HOST | 403 | 非房主操作 |
 | 2005 | NOT_IN_ROOM | 403 | 不在该房间中 |
 | 2006 | CANNOT_LEAVE_PLAYING | 409 | 对局进行中不可离开房间（可放弃） |
@@ -91,8 +91,9 @@
 创建后房主自动成为第一个玩家。响应 `data`：房间对象。
 错误：1000 / 2007。
 
-### GET /api/rooms?status=&page=1&page_size=10
-状态筛选可选（WAITING/PLAYING/FINISHED/CLOSED）；按创建时间倒序。列表项：
+### GET /api/rooms?page=1&page_size=10
+游戏大厅列表：**仅展示仍有一席空位的等待房间**（`status=WAITING` 且恰好 1 名玩家），按创建时间倒序（同时间按 id 倒序）。
+不再支持 `status` 筛选参数（传入将被忽略）；已满 2 人、对局进行中、已结束/已解散的房间均不展示（后两者记录已删除）。列表项：
 ```json
 {
   "id": 1, "room_name": "明月几时有",
@@ -102,38 +103,38 @@
   "can_join": true, "created_at": "..."
 }
 ```
-`can_join`：当前用户可加入（WAITING 且未满且本人未在房中）。
+`can_join`：当前用户可加入（本人未在该房间中；本人所在的单人等待房间展示为 `false`，前端显示「进入」）。
 
 ### GET /api/rooms/{room_id}
-响应 `data`：房间对象（含 custom_keyword、players）。
+响应 `data`：房间对象（含 custom_keyword、players）。房间在对局结束或解散后即被删除，此时返回 404 错误码 2001。
 
 ### POST /api/rooms/{room_id}/join
 - 已是成员 → 幂等成功返回房间对象。
-- 非 WAITING（含 CLOSED/FINISHED/PLAYING）→ 2003；已满 → 2002。
+- 对局进行中（PLAYING）→ 2003；已满 → 2002；房间不存在或已结束/解散删除 → 2001。
 成功后广播 `player_joined`。响应 `data`：房间对象。
 
 ### POST /api/rooms/{room_id}/leave
 - WAITING：移除自己；若离开者是房主且仍有其他玩家 → **房主自动移交给最早加入的玩家**（房间保持 WAITING）；
-  若房间已无剩余玩家 → **房间自动解散（status=CLOSED）**。
+  若房间已无剩余玩家 → **房间自动解散（并在同一事务中删除房间与成员记录，不留存数据库）**。
 - PLAYING → 2006 CANNOT_LEAVE_PLAYING（请使用 resign）。
-- FINISHED/CLOSED → 幂等成功（无副作用）。
-成功后广播 `player_left`（含最新房间快照，客户端据此刷新房主/成员/状态）。响应 `data: null`。
-补充：等待房间的成员若全部 Socket 断线（如直接关闭页面）或离开等待页，宽限期（默认 15 秒，`DISCONNECT_ROOM_GRACE_SECONDS`）后按同一规则静默离开/移交/解散。
+- 房间不存在或已解散删除 → 2001 ROOM_NOT_FOUND。
+成功后广播 `player_left`（`room` 为离开后的房间快照；解散时为删除前生成的 `status=CLOSED` 快照，客户端据此提示并返回大厅）。响应 `data: null`。
+补充：等待房间的成员若全部 Socket 断线（如直接关闭页面）或离开等待页，宽限期（默认 15 秒，`DISCONNECT_ROOM_GRACE_SECONDS`）后按同一规则静默离开/移交/解散删除。
 
 ### POST /api/rooms/{room_id}/add-bot（人机对战）
 仅房主（2004）、仅 WAITING（2003）、未满员（2002）、房间不存在（2001）。
 创建一名机器人账号（`users.is_bot=1`，随机风雅昵称，如「青莲居士」「东坡居士」「易安居士」等，重名自动加数字后缀）并入座。
 房间已有机器人时幂等返回当前房间。成功后广播 `player_joined`（player 含 `is_bot: true`）。响应 `data`：房间对象（players 中机器人带 `is_bot: true`）。
-开局后（POST /start）机器人由后端自动应战：轮到机器人行动时延时 1.5~4 秒提交一句包含令字、本局未使用过的真实诗句（经正常校验与 Socket 广播）；若该令字已无可答诗句，机器人主动放弃（RESIGNED）。
+开局后（POST /start）机器人由后端自动应战：轮到机器人行动时延时 1.5~4 秒提交一句包含令字、本局未使用过的真实诗句（经正常校验与 Socket 广播）。选句会排除超出提交长度上限（`MAX_SUBMIT_HANZI`/`MAX_SUBMIT_RAW_CHARS`）及带念白/校勘标记（□ ［ [ （ ( 【）的诗句并分层择优；若提交校验失败会自动换句重试（最多 3 次）；若该令字已无可用诗句，机器人主动放弃（RESIGNED）。
 
 ### POST /api/rooms/{room_id}/update
 仅房主（否则 2004）、仅 WAITING（否则 2003）。请求字段任意组合：
 `{ "room_name": "...", "timeout_seconds": 60, "keyword_mode": "CUSTOM", "custom_keyword": "月" }`
-切换为 CUSTOM 时必须有合法 custom_keyword；切回 RANDOM 清空 custom_keyword。成功后广播 `room_updated`。响应 `data`：房间对象。
+切换为 CUSTOM 时必须有合法 custom_keyword（须为令字库中 `is_playable=1` 的单字，否则 2007，提示「不在合法令字库中，请重新输入」）；切回 RANDOM 清空 custom_keyword。成功后广播 `room_updated`。响应 `data`：房间对象。
 
 ### POST /api/rooms/{room_id}/start
 仅房主（2004），房间 WAITING 且恰好 2 人（2008）。若房间已 PLAYING 且请求者为房主 → 幂等返回当前对局。
-开局：随机可玩令字（RANDOM）或校验 custom_keyword；随机先手；`turn_deadline = now + timeout_seconds`。房间 STATUS → PLAYING。广播 `game_started`（room 频道）。响应：
+开局：随机可玩令字（RANDOM）或校验 custom_keyword（不在合法令字库返回 2007）；随机先手；`turn_deadline = now + timeout_seconds`；同时把房间名称写入 `games.room_name` 作为快照。房间 STATUS → PLAYING。对局结束后房间与成员记录在结算事务中一并删除（历史记录使用 `games.room_name` 快照）。广播 `game_started`（room 频道）。响应：
 ```json
 { "game_id": 10, "game": { "id": 10, "room_id": 1, "keyword": "月", "current_player_id": 2,
   "player1": {"id":1,"username":"userA"}, "player2": {"id":2,"username":"userB"},
@@ -167,6 +168,7 @@
 ```
 - 访问前执行惰性超时检查（可能已转为 FINISHED）。
 - 已结束对局含 `winner_id/loser_id/end_reason/finished_at/duration_seconds` 与 `moves` 全量记录（含无效致负一手）。
+- `room_name` 来自 `games` 表的房间名称快照；对局结束/房间解散后房间记录已删除（`room_id` 仅作记录引用，`GET /api/rooms/{room_id}` 将返回 404/2001），对局详情与历史不受影响。
 
 ### GET /api/games?page=1&page_size=10
 当前用户参与的对局，按创建时间倒序；对其中进行中的对局先做惰性超时检查。列表项：

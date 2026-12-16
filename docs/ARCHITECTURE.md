@@ -119,7 +119,7 @@
 
 - `keywords.is_playable`：`line_count >= 20`（可由环境变量 `KEYWORD_PLAYABLE_MIN_LINES` 调整）。
 - 随机模式：从全部 `is_playable=1` 的可玩令字中用 `secrets.choice` 均匀抽取（库中约 6191 个可玩令字，其中绝大多数字有 20~2000 条可答诗句；`月/花/春/风` 等高频字也保留在池中）。
-- 自定义模式：房主指定的单字必须存在于 `keywords` 且 `is_playable=1`，否则 `INVALID_KEYWORD`（创建与更新、开局时均校验）。
+- 自定义模式：房主指定的单字必须存在于 `keywords` 且 `is_playable=1`，否则 `INVALID_KEYWORD`（创建与更新、开局时后端均校验；前端创建/修改表单也通过 `/api/poems/keywords?search=字&playable_only=true` 异步校验，不合法时阻止提交并提示「不在合法令字库中，请重新输入」）。
 - 先手：`secrets` 在两名玩家中随机。
 
 ### 4.8 人机对战（机器人）
@@ -128,28 +128,31 @@
 - 入口：主页「人机对战」→ 复用创建房间页（`/rooms/create?mode=bot`）→ 创建成功后调用 `POST /api/rooms/{id}/add-bot`（仅房主、WAITING、未满员；已有机器人时幂等）→ 机器人自动入座等待房间；**用户点击「开始游戏」后才进入对局**（与真人房流程一致，先手仍随机）。
 - 自动应战：`game_service.schedule_bot_move_if_needed` 在开局与人类每次有效提交后检查：若当前行动玩家为机器人，则 `bot_scheduler.schedule_bot_move` 以 1.5~4 秒随机延时（`BOT_MOVE_DELAY_*` 可配，`BOT_AUTO_MOVE_ENABLED=0` 可关闭）在后台任务中调用 `bot_service.perform_bot_move`：
   1. 复核对局仍 PLAYING、当前玩家为机器人、未超时；
-  2. `choose_bot_line` 从 `poem_line_keywords` 索引中随机取一条含本局令字、未在本局使用过的真实诗句（排除已用诗句 ID 与已用 `matched_text` 的去重条件），以 `original_text` 作为提交内容；
-  3. 走与人类完全相同的 `game_service.submit_poem` 校验/提交/广播路径（同样的规范化、判重、CAS、幂等与 Socket 事件），不享受任何特权；
-  4. 该令字已无可用诗句时，机器人通过 `resign_game` 主动认输（RESIGNED）。
+  2. `choose_bot_line` 从 `poem_line_keywords` 索引中随机取一条含本局令字、未在本局使用过的真实诗句：始终排除已用诗句 ID、已用 `matched_text` 以及超出提交长度上限（`MAX_SUBMIT_HANZI`/`MAX_SUBMIT_RAW_CHARS`）的行；分层择优——优先 4~30 汉字且不含 `□ ［ [ （ ( 【` 等念白/校勘标记的干净诗句，其次干净诗句，最后任意合法长度候选；以 `original_text` 作为提交内容；
+  3. 走与人类完全相同的 `game_service.submit_poem` 校验/提交/广播路径（同样的规范化、判重、CAS、幂等与 Socket 事件），不享受任何特权；若提交被判 `VALIDATION_ERROR`（如个别超限文本）自动把该句加入排除集合并换句重试（最多 3 次）；
+  4. 该令字已无可用诗句（或重试耗尽）时，机器人通过 `resign_game` 主动认输（RESIGNED），避免沉默至超时。
 - 机器人落子后若轮到人类则不再调度；人类超时/放弃/游戏结束时机器人任务自动空转退出（状态复核兜底）。
+- 与事务的配合：机器人在选句（读事务）结束后先 `db.session.remove()` 释放会话，再进入 `submit_poem`/`resign_game`（可能等待对局锁），避免“持事务等待锁”。
 
 ## 5. 状态机
 
 ### 房间 `game_rooms.status`
 
 ```
-WAITING ──(房主 start，恰好2人)──▶ PLAYING ──(对局结算)──▶ FINISHED
+WAITING ──(房主 start，恰好2人)──▶ PLAYING ──(对局结算)──▶ 房间与成员记录删除（历史仅存 games.room_name 快照）
    │
-   └──(所有玩家均已离开，房间无剩余成员)──▶ CLOSED（自动解散）
+   └──(所有玩家均已离开，房间无剩余成员)──▶ 自动解散：房间与成员记录删除
 ```
 
+- 房间记录生命周期：`game_rooms` 仅保留尚未结束的等待/进行中房间；对局结算成功时在同一事务内清空该房间的 `game_players` 并删除 `game_rooms` 行；等待房间最后一名玩家离开（或断线宽限后静默离开）同样立即删除。`RoomStatus.CLOSED/FINISHED` 仅保留为历史/事件快照兼容值（解散广播中的 `player_left.room` 仍是删除前生成的 `status=CLOSED` 快照），不落库。
+- 游戏大厅只展示「恰好 1 人且 WAITING」的房间（`list_rooms` 用分组计数子查询过滤 `count == 1`），已满 2 人、进行中、已结束/解散房间均不出现。
 - `WAITING`：可加入、可离开、房主可 update（room_name/timeout_seconds/keyword_mode/custom_keyword）与 start。
 - 离开规则（自动解散）：任何成员离开（离开按钮 / 离开等待页 / Socket 断线宽限期后静默离开）时移除其成员记录：
   - 离开者是房主且仍有其他玩家 → **房主自动移交给最早加入的玩家**，房间保持 WAITING；
-  - 房间已无剩余成员 → **房间自动解散（CLOSED）**。
+  - 房间已无剩余成员 → **房间自动解散并删除**（`_leave_locked` 在删除前生成快照用于广播）。
 - 离页与断线兜底：等待页 `onBeforeUnmount` 时若仍为成员且未跳转对局/未手动离开，自动调用 leave；Socket 最后一个连接断开后经 `DISCONNECT_ROOM_GRACE_SECONDS`（默认 15s）宽限期检查——若用户已无在线连接且仍在等待房间中则按离开处理（期间重连则跳过）。
 - `PLAYING`：配置锁定；成员不可 leave（业务错误，可 resign）；对局事件通过 socket 同步。
-- `FINISHED` / `CLOSED`：不可加入、不可 start；普通读取仍可查询房间与对局。
+- 对局结束（FINISHED）：结算事务内同时删除房间与成员记录，房间不再可查询（404/2001），对局历史通过 `games.room_name` 快照保留房间名称。
 - 双开局：`UPDATE game_rooms SET status='PLAYING' WHERE id=? AND status='WAITING'` CAS；若房间已 PLAYING 且请求者为房主且有进行中对局 → 幂等返回该对局。
 
 ### 对局 `games.status`
@@ -175,7 +178,11 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 
 ### 7.1 并发
 
-- 全部写操作在数据库事务内完成；SQLite 连接配置：`journal_mode=WAL`、`busy_timeout=5000`、`foreign_keys=ON`、`check_same_thread=False`；pysqlite 连接事件将隔离级别设为自动提交并在事务开始时发出 `BEGIN IMMEDIATE`（写事务一开始即取写锁，避免 SQLAlchemy 默认 DEFERRED 下先读后写导致的死锁/竞争）。
+- 全部写操作在数据库事务内完成；SQLite 连接配置：`journal_mode=WAL`、`busy_timeout=15000`、`foreign_keys=ON`、`check_same_thread=False`；pysqlite 连接事件将 `isolation_level` 设为 `None`。事务策略为**按需写事务**（`app/extensions.py`）：
+  - SQLAlchemy 逻辑事务开始时**不**发出 `BEGIN`；读语句在自动提交模式下各自执行，不占任何 SQLite 锁（WAL 下读写互不阻塞，避免纯读请求互锁/阻塞写者）；
+  - 遇到事务内第一条写语句（INSERT/UPDATE/DELETE/REPLACE/DDL 等，由 `before_cursor_execute` 识别且连接当前无事务）时，先执行 `BEGIN IMMEDIATE` 取得写锁再执行语句；SQLAlchemy 的 commit/rollback 负责结束该写事务；
+  - 这样写事务始终从 IMMEDIATE 开始，不会出现“先读后写升级锁”触发 `SQLITE_BUSY_SNAPSHOT` 的问题，读请求也不持有写锁；
+  - 锁顺序约定：业务代码在等待对局/房间分段锁之前应先结束当前数据库会话（如 `db.session.remove()`）；sweeper、重连快照、`list_my_games` 的惰性结算与机器人选句均已遵守；所有业务锁均在首次查询前获取。
 - 分段锁 `utils/locking.py`：64 把可重入锁 `threading.RLock`，按 `("room", id)` / `("game", id)` 取模（同一协程内允许嵌套获取，如提交持有对局锁后再进入结算）；gevent 下 monkey patch 后为协程安全锁。锁只用于串行化减少竞争，**正确性保障是事务内的条件 UPDATE（CAS）**：
   - 开局：`rooms.status` CAS + `UNIQUE(room_id, user_id)`。
   - 提交：`UPDATE games SET current_player_id=?, turn_number=turn_number+1, turn_started_at=?, turn_deadline=? WHERE id=? AND status='PLAYING' AND turn_number=? AND current_player_id=?`，rowcount 必须为 1，否则按"已被并发提交/结束"处理：重读游戏状态，已结束返回对应业务结果，否则返回 `NOT_YOUR_TURN`/重试幂等。

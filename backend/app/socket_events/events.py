@@ -65,16 +65,24 @@ def _build_snapshot(user_id: int) -> dict:
     """当前用户的房间/对局快照；对已到期的对局先做惰性超时结算。"""
     now = utcnow()
     rooms = _active_rooms_for_user(user_id)
+    rooms_data = [room_service.serialize_room(room) for room in rooms]
+    game_ids = [game.id for game in _active_games_for_user(user_id)]
+    # 结束本次读取事务，避免持事务等待对局锁（结算内部会获取对局锁）
+    db.session.remove()
     games_data = []
-    for game in _active_games_for_user(user_id):
+    for game_id in game_ids:
+        game = db.session.get(Game, game_id)
+        if game is None:
+            continue
         if now > game.turn_deadline:
-            payload = game_service.settle_timeout_if_expired(game.id, now)
-            game = db.session.get(Game, game.id)
+            db.session.remove()
+            game_service.settle_timeout_if_expired(game_id, now)
+            game = db.session.get(Game, game_id)
             if game is None:
                 continue
         games_data.append(game_service.serialize_game_detail(game))
     return {
-        "rooms": [room_service.serialize_room(room) for room in rooms],
+        "rooms": rooms_data,
         "games": games_data,
         "server_time_ms": to_ms(now),
     }

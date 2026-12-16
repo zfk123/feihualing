@@ -12,7 +12,7 @@ from datetime import timedelta
 from typing import Iterator, List, Optional, Set
 
 from flask import current_app
-from sqlalchemy import and_, or_, update
+from sqlalchemy import and_, delete, or_, update
 
 from app.errors.codes import Err
 from app.errors.exceptions import APIError
@@ -107,7 +107,6 @@ def serialize_move(move: GameMove, keyword: str) -> dict:
 
 def serialize_game_detail(game: Game) -> dict:
     now = utcnow()
-    room = db.session.get(GameRoom, game.room_id)
     moves = db.session.query(GameMove).filter_by(game_id=game.id).order_by(GameMove.id).all()
     duration = None
     if game.finished_at and game.started_at:
@@ -115,7 +114,7 @@ def serialize_game_detail(game: Game) -> dict:
     return {
         "id": game.id,
         "room_id": game.room_id,
-        "room_name": room.room_name if room else None,
+        "room_name": game.room_name or None,
         "keyword": game.keyword,
         "status": game.status,
         "player1": _user_brief(game.player1_id),
@@ -140,14 +139,13 @@ def serialize_game_detail(game: Game) -> dict:
 
 
 def build_game_started_payload(game: Game) -> dict:
-    room = db.session.get(GameRoom, game.room_id)
     p1 = _user_brief(game.player1_id)
     p2 = _user_brief(game.player2_id)
     return {
         "id": game.id,
         "game_id": game.id,
         "room_id": game.room_id,
-        "room_name": room.room_name if room else None,
+        "room_name": game.room_name or None,
         "keyword": game.keyword,
         "players": [p1, p2],
         "player1": p1,
@@ -188,11 +186,10 @@ def _apply_settlement(game: Game, *, reason: str, loser_id: int, now, expect_tur
     ))
     if result.rowcount != 1:
         return False
-    db.session.execute(
-        update(GameRoom)
-        .where(GameRoom.id == game.room_id, GameRoom.status == RoomStatus.PLAYING.value)
-        .values(status=RoomStatus.FINISHED.value, updated_at=now)
-    )
+    # 对局结束即房间关闭：清空成员并删除房间记录（大厅不再展示，也无需留存数据库；
+    # 历史记录使用 games.room_name 快照，不受影响）
+    db.session.query(GamePlayer).filter_by(room_id=game.room_id).delete(synchronize_session=False)
+    db.session.execute(delete(GameRoom).where(GameRoom.id == game.room_id))
     return True
 
 
@@ -324,6 +321,8 @@ def sweep_expired(now=None) -> int:
         gid for (gid,) in db.session.query(Game.id)
         .filter(Game.status == PLAYING, Game.turn_deadline < now).all()
     ]
+    # 先结束本次读取事务，再逐个进入对局锁结算，避免持事务等待锁
+    db.session.remove()
     settled = 0
     for gid in game_ids:
         try:
@@ -626,6 +625,8 @@ def list_my_games(user: User, page: int, page_size: int):
         .filter(Game.status == PLAYING, Game.turn_deadline < now,
                 or_(Game.player1_id == user.id, Game.player2_id == user.id)).all()
     ]
+    # 先结束读取事务，再逐个进入对局锁结算，避免持事务等待锁
+    db.session.remove()
     for gid in expired_ids:
         settle_timeout_if_expired(gid, now)
 
@@ -643,9 +644,8 @@ def list_my_games(user: User, page: int, page_size: int):
         my_result = None
         if game.status == FINISHED:
             my_result = "WIN" if game.winner_id == user.id else "LOSE"
-        room = db.session.get(GameRoom, game.room_id)
         items.append({
-            "id": game.id, "room_id": game.room_id, "room_name": room.room_name if room else None,
+            "id": game.id, "room_id": game.room_id, "room_name": game.room_name or None,
             "keyword": game.keyword, "status": game.status,
             "opponent": _user_brief(opponent_id), "my_result": my_result,
             "winner_id": game.winner_id, "loser_id": game.loser_id, "end_reason": game.end_reason,

@@ -28,7 +28,7 @@
         </el-form-item>
         <el-form-item v-if="form.keyword_mode === 'CUSTOM'" label="自定义令字" prop="custom_keyword">
           <el-input v-model="form.custom_keyword" placeholder="输入单个汉字，如：月" maxlength="1" style="width: 160px" />
-          <span class="tip muted small">该字须在令字库中（出现在不少于 20 条诗句中的汉字）</span>
+          <span class="tip muted small">该字须在合法令字库中（出现在不少于 20 条诗句中的汉字），否则无法创建</span>
         </el-form-item>
         <el-form-item label="回合时限" prop="timeout_seconds">
           <el-select v-model="form.timeout_seconds" style="width: 160px">
@@ -51,7 +51,7 @@
 import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { roomApi } from '@/api'
+import { poemApi, roomApi } from '@/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -82,11 +82,18 @@ const rules = {
   keyword_mode: [{ required: true, message: '请选择令字模式', trigger: 'change' }],
   custom_keyword: [
     {
-      validator: (_r, value, callback) => {
-        if (form.keyword_mode !== 'CUSTOM') return callback()
+      async validator(_r, value) {
+        if (form.keyword_mode !== 'CUSTOM') return
         const v = (value || '').trim()
-        if (!v || !/^[一-鿿]$/.test(v)) callback(new Error('自定义令字必须是单个汉字'))
-        else callback()
+        if (!v || !/^[一-鿿]$/.test(v)) throw new Error('自定义令字必须是单个汉字')
+        let data
+        try {
+          data = await poemApi.keywords({ search: v, playable_only: 'true', page_size: 1 })
+        } catch (e) {
+          throw new Error('令字库校验失败，请稍后重试')
+        }
+        const inLib = (data.items || []).some((it) => it.character === v && it.is_playable)
+        if (!inLib) throw new Error(`「${v}」不在合法令字库中，请重新输入`)
       },
       trigger: 'blur',
     },

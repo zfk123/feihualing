@@ -3,15 +3,9 @@
     <div class="page-head">
       <div>
         <h2 class="page-title">游戏大厅</h2>
-        <p class="page-subtitle">选择一个等待中的房间加入，或创建自己的房间邀请好友对战</p>
+        <p class="page-subtitle">仅展示等待玩家加入的房间（1/2 人）；对局结束或解散的房间会自动移除</p>
       </div>
       <div class="head-actions">
-        <el-select v-model="filters.status" placeholder="全部状态" clearable style="width: 130px" @change="reload">
-          <el-option label="等待中" value="WAITING" />
-          <el-option label="进行中" value="PLAYING" />
-          <el-option label="已结束" value="FINISHED" />
-          <el-option label="已关闭" value="CLOSED" />
-        </el-select>
         <el-button :icon="Refresh" @click="reload">刷新</el-button>
         <el-button type="primary" @click="$router.push('/rooms/create')">创建房间</el-button>
       </div>
@@ -53,10 +47,9 @@
             >
               加入
             </el-button>
-            <el-button v-else-if="row.status === 'WAITING'" size="small" @click="enterRoom(row)">
+            <el-button v-else size="small" @click="enterRoom(row)">
               进入
             </el-button>
-            <span v-else class="muted small">不可加入</span>
           </template>
         </el-table-column>
       </el-table>
@@ -74,7 +67,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
@@ -92,14 +85,11 @@ const page = ref(1)
 const pageSize = 10
 const loading = ref(false)
 const joiningId = ref(null)
-const filters = reactive({ status: '' })
 
 async function load() {
   loading.value = true
   try {
-    const params = { page: page.value, page_size: pageSize }
-    if (filters.status) params.status = filters.status
-    const data = await roomApi.list(params)
+    const data = await roomApi.list({ page: page.value, page_size: pageSize })
     rooms.value = data.items
     total.value = data.total
   } catch (e) {

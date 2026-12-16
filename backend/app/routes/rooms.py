@@ -23,8 +23,7 @@ def create_room():
 def list_rooms():
     user = get_current_user()
     page, page_size = parse_pagination(request.args, default_size=10, max_size=50)
-    status_filter = (request.args.get("status") or "").strip() or None
-    items, total = room_service.list_rooms(user, status_filter, page, page_size)
+    items, total = room_service.list_rooms(user, page, page_size)
     return ok({"items": items, "total": total, "page": page, "page_size": page_size})
 
 

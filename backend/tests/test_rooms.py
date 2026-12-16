@@ -1,5 +1,5 @@
 from app.extensions import db
-from app.models import Game, GameRoom, Keyword
+from app.models import Game, GamePlayer, GameRoom, Keyword
 from app.utils.clock import to_ms
 from tests.helpers import (
     auth,
@@ -128,7 +128,7 @@ def test_join_room_not_found(env):
     assert resp.status_code == 404 and resp.get_json()["code"] == 2001
 
 
-def test_join_started_or_closed_or_finished_room(env):
+def test_join_started_room_rejected_and_finished_or_closed_room_deleted(env):
     client = env["client"]
     host, guest = env["players"]["host"], env["players"]["guest"]
     carol = create_third_player(client)
@@ -136,16 +136,17 @@ def test_join_started_or_closed_or_finished_room(env):
     g = start_new_game(client, env["players"])
     resp = client.post(f"/api/rooms/{g['room']['id']}/join", headers=auth(carol["token"]))
     assert resp.status_code == 409 and resp.get_json()["code"] == 2003
-    # 已结束（放弃）
+    # 对局结束（放弃）→ 房间记录随之删除，不可再加入（404）
     client.post(f"/api/games/{g['game_id']}/resign",
                 json={"request_id": "resign-1"}, headers=auth(g["first"]["token"]))
     resp = client.post(f"/api/rooms/{g['room']['id']}/join", headers=auth(carol["token"]))
-    assert resp.status_code == 409 and resp.get_json()["code"] == 2003
-    # 已关闭（房主离开等待房间）
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
+    assert db.session.get(GameRoom, g["room"]["id"]) is None
+    # 房主离开空房间 → 解散即删除
     room2 = make_room(client, host["token"], room_name="第二间")
     client.post(f"/api/rooms/{room2['id']}/leave", headers=auth(host["token"]))
     resp = client.post(f"/api/rooms/{room2['id']}/join", headers=auth(carol["token"]))
-    assert resp.status_code == 409 and resp.get_json()["code"] == 2003
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
 
 
 # ---------- 开局 ----------
@@ -267,15 +268,16 @@ def test_leave_room_flow(env):
     assert resp.get_json()["code"] == 0
     detail = client.get(f"/api/rooms/{room['id']}", headers=auth(host["token"])).get_json()["data"]
     assert detail["player_count"] == 1 and detail["status"] == "WAITING"
-    # 房主离开 → 房间关闭
+    # 房主离开 → 房间无剩余成员，自动解散并从数据库删除
     resp = client.post(f"/api/rooms/{room['id']}/leave", headers=auth(host["token"]))
     assert resp.get_json()["code"] == 0
-    detail = client.get(f"/api/rooms/{room['id']}", headers=auth(host["token"])).get_json()["data"]
-    assert detail["status"] == "CLOSED"
-    assert detail["player_count"] == 0
-    # 已关闭房间再次离开 → 幂等成功
+    resp = client.get(f"/api/rooms/{room['id']}", headers=auth(host["token"]))
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
+    assert db.session.get(GameRoom, room["id"]) is None
+    assert db.session.query(GamePlayer).filter_by(room_id=room["id"]).count() == 0
+    # 已解散房间再次离开 → 房间不存在
     resp = client.post(f"/api/rooms/{room['id']}/leave", headers=auth(host["token"]))
-    assert resp.get_json()["code"] == 0
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
 
 
 def test_leave_playing_room_rejected(env):
@@ -289,54 +291,86 @@ def test_leave_playing_room_rejected(env):
 
 # ---------- 房间列表 ----------
 
-def test_room_list_filter_pagination_and_can_join(env):
+def test_room_list_only_solo_waiting_rooms_and_pagination(env):
     client = env["client"]
     host, guest = env["players"]["host"], env["players"]["guest"]
     carol = create_third_player(client)
-    room1 = make_room(client, host["token"], room_name="等待一人")
-    room2 = make_room(client, host["token"], room_name="等待已满")
-    client.post(f"/api/rooms/{room2['id']}/join", headers=auth(guest["token"]))
-    room3 = make_room(client, host["token"], room_name="已开局")
-    # 第三人加入 room3 前先由 guest?  guest 在 room2 中也可加入 room3？允许（无全局限制）
-    client.post(f"/api/rooms/{room3['id']}/join", headers=auth(guest["token"]))
-    client.post(f"/api/rooms/{room3['id']}/start", headers=auth(host["token"]))
-    room4 = make_room(client, host["token"], room_name="已关闭")
-    client.post(f"/api/rooms/{room4['id']}/leave", headers=auth(host["token"]))
 
+    solo = make_room(client, host["token"], room_name="等待一人")
+    full = make_room(client, host["token"], room_name="等待已满")
+    client.post(f"/api/rooms/{full['id']}/join", headers=auth(guest["token"]))
+    playing = make_room(client, host["token"], room_name="已开局")
+    client.post(f"/api/rooms/{playing['id']}/join", headers=auth(guest["token"]))
+    client.post(f"/api/rooms/{playing['id']}/start", headers=auth(host["token"]))
+    finished = start_new_game(client, env["players"], room_name="已结束")
+    client.post(f"/api/games/{finished['game_id']}/resign",
+                json={"request_id": "lobby-finish"}, headers=auth(finished["first"]["token"]))
+    # 测试请求共享同一应用上下文会话：清理会话中的旧身份映射，避免已删除房间对象残留/主键复用冲突
+    db.session.remove()
+    assert db.session.get(GameRoom, finished["room"]["id"]) is None
+    bot_room = make_room(client, host["token"], room_name="人机等待")
+    client.post(f"/api/rooms/{bot_room['id']}/add-bot", headers=auth(host["token"]))
+    closed = make_room(client, host["token"], room_name="已解散")
+    client.post(f"/api/rooms/{closed['id']}/leave", headers=auth(host["token"]))
+    db.session.remove()
+    # 已满/已开局房间保留但不在大厅；已解散房间记录已从数据库删除
+    assert db.session.get(GameRoom, closed["id"]) is None
+    assert db.session.get(GameRoom, playing["id"]).status == "PLAYING"
+    assert db.session.get(GameRoom, full["id"]).status == "WAITING"
+    assert db.session.get(GameRoom, bot_room["id"]) is not None
+
+    # 大厅只展示“恰好 1 人且 WAITING”的房间
     body = client.get("/api/rooms?page_size=50", headers=auth(carol["token"])).get_json()
     assert body["code"] == 0
     data = body["data"]
-    assert data["total"] == 4
-    items = {item["room_name"]: item for item in data["items"]}
-    # 最新创建的房间排在前面
-    assert [item["room_name"] for item in data["items"]] == ["已关闭", "已开局", "等待已满", "等待一人"]
-    assert items["等待一人"]["can_join"] is True
-    assert items["等待一人"]["player_count"] == 1
-    assert items["等待一人"]["host"]["username"] == "alice"
-    assert items["等待已满"]["can_join"] is False
-    assert items["已开局"]["can_join"] is False
-    assert items["已开局"]["status"] == "PLAYING"
-    assert items["已关闭"]["status"] == "CLOSED"
-    # 状态筛选
-    body = client.get("/api/rooms?status=WAITING&page_size=50", headers=auth(carol["token"])).get_json()
-    assert {item["room_name"] for item in body["data"]["items"]} == {"等待一人", "等待已满"}
+    assert data["total"] == 1
+    assert [item["room_name"] for item in data["items"]] == ["等待一人"]
+    item = data["items"][0]
+    assert item["status"] == "WAITING"
+    assert item["player_count"] == 1
+    assert item["host"]["username"] == "alice"
+    assert item["can_join"] is True
+    # 大厅不再支持状态筛选：携带 status 参数仍返回当前单人等待房间
     body = client.get("/api/rooms?status=PLAYING&page_size=50", headers=auth(carol["token"])).get_json()
-    assert [item["room_name"] for item in body["data"]["items"]] == ["已开局"]
-    # 非法状态
-    resp = client.get("/api/rooms?status=UNKNOWN", headers=auth(carol["token"]))
-    assert resp.status_code == 400 and resp.get_json()["code"] == 1000
-    # 分页
-    body = client.get("/api/rooms?page=1&page_size=2", headers=auth(carol["token"])).get_json()
-    assert len(body["data"]["items"]) == 2 and body["data"]["total"] == 4
-    body = client.get("/api/rooms?page=2&page_size=2", headers=auth(carol["token"])).get_json()
-    assert len(body["data"]["items"]) == 2
-    # 房主视角：自己所在的等待房间 can_join=False
-    body = client.get("/api/rooms?status=WAITING&page_size=50", headers=auth(host["token"])).get_json()
-    mine = {item["room_name"]: item for item in body["data"]["items"]}
+    assert [i["room_name"] for i in body["data"]["items"]] == ["等待一人"]
+    # 房主视角：所在单人等待房间 can_join=False
+    body = client.get("/api/rooms?page_size=50", headers=auth(host["token"])).get_json()
+    mine = {i["room_name"]: i for i in body["data"]["items"]}
     assert mine["等待一人"]["can_join"] is False
+    # 分页与倒序（最新创建在前）
+    make_room(client, carol["token"], room_name="等待二人")
+    make_room(client, host["token"], room_name="等待三人")
+    body = client.get("/api/rooms?page=1&page_size=2", headers=auth(carol["token"])).get_json()
+    assert body["data"]["total"] == 3
+    assert [i["room_name"] for i in body["data"]["items"]] == ["等待三人", "等待二人"]
+    body = client.get("/api/rooms?page=2&page_size=2", headers=auth(carol["token"])).get_json()
+    assert [i["room_name"] for i in body["data"]["items"]] == ["等待一人"]
 
     # 房间详情
-    detail = client.get(f"/api/rooms/{room1['id']}", headers=auth(carol["token"])).get_json()
+    detail = client.get(f"/api/rooms/{solo['id']}", headers=auth(carol["token"])).get_json()
     assert detail["data"]["room_name"] == "等待一人"
     resp = client.get("/api/rooms/99999", headers=auth(carol["token"]))
     assert resp.status_code == 404 and resp.get_json()["code"] == 2001
+
+
+def test_finished_game_keeps_room_name_snapshot_without_room_row(env):
+    """对局结束房间即删除，但历史记录保留房间名称快照。"""
+    client = env["client"]
+    g = start_new_game(client, env["players"], room_name="快照之局")
+    room_id = g["room"]["id"]
+    db_game = db.session.get(Game, g["game_id"])
+    assert db_game.room_name == "快照之局" and db_game.room_id == room_id
+    resp = client.post(f"/api/games/{g['game_id']}/resign",
+                       json={"request_id": "snap-resign"}, headers=auth(g["first"]["token"]))
+    body = resp.get_json()
+    assert body["code"] == 0
+    assert body["data"]["game"]["room_name"] == "快照之局"
+    assert db.session.get(GameRoom, room_id) is None
+    assert db.session.query(GamePlayer).filter_by(room_id=room_id).count() == 0
+    # 历史列表与详情均带房间名称快照
+    body = client.get("/api/games?page=1&page_size=10", headers=auth(g["first"]["token"])).get_json()
+    target = next(i for i in body["data"]["items"] if i["id"] == g["game_id"])
+    assert target["room_name"] == "快照之局"
+    detail = client.get(f"/api/games/{g['game_id']}", headers=auth(g["first"]["token"])).get_json()
+    assert detail["data"]["room_name"] == "快照之局"
+    assert detail["data"]["status"] == "FINISHED"

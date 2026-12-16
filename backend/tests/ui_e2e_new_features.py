@@ -6,8 +6,9 @@
 覆盖：
 A. 双标签页独立账号（sessionStorage 隔离）+ 「开始游戏」修复验证
 B. 人机对战：主页入口 → 与创建房间同页面 → 自动邀请机器人入座（随机风雅昵称）
-   → 用户点击开始游戏 → 机器人自动接诗（真实调度 1.5~4s）→ 放弃结算 → 历史显示机器人
-C. 「开始游戏」人数不足提示；离开房间 → 房间自动解散；房主离开移交
+   → 用户点击开始游戏 → 机器人自动接诗（真实调度 1.5~4s，自定义令字模式）→ 放弃结算 → 历史显示机器人
+C. 「开始游戏」人数不足提示；单人离开 → 房间自动解散并从数据库删除（大厅不再展示）；房主离开移交
+D. 自定义令字合法性校验：非法令字前端提示不允许创建；后端同样拒绝（2007）
 """
 import argparse
 import base64
@@ -272,7 +273,8 @@ def main() -> None:
         tab_a.set_input_by_placeholder("2~30 个字符", f"人机对战局{stamp}")
         tab_a.eval("document.querySelector('input.el-radio__original[value=\"CUSTOM\"]').click()")
         tab_a.wait_text("自定义令字")
-        tab_a.set_input_by_placeholder("输入单个汉字", "月")
+        bot_keyword = "花"
+        tab_a.set_input_by_placeholder("输入单个汉字", bot_keyword)
         tab_a.click_button("创建并邀请机器人")
         tab_a.wait_js(r"/^\/rooms\/\d+$/.test(location.pathname)", timeout=15)
         bot_room_id = int(tab_a.eval("Number(location.pathname.split('/').pop())"))
@@ -292,7 +294,7 @@ def main() -> None:
         bot_game_id = int(tab_a.eval("Number(location.pathname.split('/').pop())"))
         tab_a.wait_text("本局令字")
         game_detail = api_a.get(f"/api/games/{bot_game_id}")
-        assert game_detail["keyword"] == "月"
+        assert game_detail["keyword"] == bot_keyword
         assert any(p.get("is_bot") for p in (game_detail["player1"], game_detail["player2"]))
         tab_a.screenshot("n05_bot_battle_started.png")
 
@@ -307,7 +309,7 @@ def main() -> None:
                 if m.get("matched_text"):
                     used.add(m["matched_text"])
                 used.add((m.get("submitted_text") or "").strip())
-            lines = api_a.get("/api/poems/keyword/月", {"page_size": 40})["items"]
+            lines = api_a.get(f"/api/poems/keyword/{bot_keyword}", {"page_size": 40})["items"]
             pick = next(item for item in lines
                         if item["match_text"] not in used and len(item["original_text"]) <= 100)
             before = tab_a.eval(moves_js)
@@ -320,7 +322,7 @@ def main() -> None:
             bot_moves = [m for m in after_detail["moves"]
                          if m["player_id"] == bots[0]["id"] and m["is_valid"]]
             assert len(bot_moves) >= round_idx + 1, "机器人应已自动应战"
-            assert all("月" in m["matched_text"] for m in bot_moves)
+            assert all(bot_keyword in m["matched_text"] for m in bot_moves)
             print(f"   第 {round_idx + 1} 轮：人类提交「{pick['original_text'].strip()}」→ "
                   f"机器人应战「{bot_moves[-1]['submitted_text'].strip()}」")
         tab_a.screenshot("n06_bot_battle_after_rounds.png")
@@ -356,25 +358,60 @@ def main() -> None:
         tab_a.wait_text("需要两名玩家才能开始游戏", timeout=6)
         assert tab_a.eval(r"/^\/rooms\/\d+$/.test(location.pathname)")
         tab_a.screenshot("n09_start_button_hint.png")
-        # 离开房间（单人）→ 确认文案提示解散 → 房间自动解散
+        # 离开房间（单人）→ 确认文案提示解散 → 房间解散并从数据库删除，大厅不再展示
         tab_a.click_button("离开房间")
         tab_a.wait_text("房间将自动解散")
         tab_a.click_button("确定离开", scope="document.querySelector('.el-message-box')")
         tab_a.wait_js("location.pathname === '/lobby'", timeout=10)
-        solo_detail = api_a.get(f"/api/rooms/{solo_room_id}")
-        assert solo_detail["status"] == "CLOSED" and solo_detail["player_count"] == 0
-        print("   开始按钮人数不足有提示；单人离开后房间自动解散(CLOSED)")
+        r_solo = api_a.s.get(f"{api_url}/api/rooms/{solo_room_id}", timeout=20)
+        assert r_solo.status_code == 404 and r_solo.json()["code"] == 2001, r_solo.text
+        lobby = api_a.get("/api/rooms", {"page_size": 50})
+        assert all(i["id"] != solo_room_id for i in lobby["items"])
+        assert all(i["status"] == "WAITING" and i["player_count"] == 1 for i in lobby["items"])
+        solo_room_name = f"单人民房{stamp}"
+        tab_a.wait_js("document.body.innerText.includes('游戏大厅')")
+        time.sleep(0.4)
+        assert solo_room_name not in (tab_a.eval("document.body.innerText") or "")
+        print("   开始按钮人数不足有提示；单人离开后房间自动解散并删除（404/2001，大厅不展示）")
 
-        # API 复核：房主离开 → 移交；最后一人离开 → 解散
+        # API 复核：房主离开 → 移交；最后一人离开 → 解散并删除
         r2 = api_a.post("/api/rooms", {"room_name": f"移交测试{stamp}", "keyword_mode": "RANDOM"})
         api_b.post(f"/api/rooms/{r2['id']}/join")
         api_a.post(f"/api/rooms/{r2['id']}/leave")
         after = api_a.get(f"/api/rooms/{r2['id']}")
         assert after["status"] == "WAITING" and after["host"]["id"] == user_b["id"] and after["player_count"] == 1
+        # 单人等待房间（此时由 B 持有）应出现在大厅列表
+        lobby = api_a.get("/api/rooms", {"page_size": 50})
+        assert any(i["id"] == r2["id"] and i["player_count"] == 1 for i in lobby["items"])
         api_b.post(f"/api/rooms/{r2['id']}/leave")
-        after = api_a.get(f"/api/rooms/{r2['id']}")
-        assert after["status"] == "CLOSED" and after["player_count"] == 0
-        print("   房主离开自动移交，最后一名玩家离开后房间自动解散")
+        r_after = api_a.s.get(f"{api_url}/api/rooms/{r2['id']}", timeout=20)
+        assert r_after.status_code == 404 and r_after.json()["code"] == 2001, r_after.text
+        lobby = api_a.get("/api/rooms", {"page_size": 50})
+        assert all(i["id"] != r2["id"] for i in lobby["items"])
+        print("   房主离开自动移交；最后一名玩家离开后房间自动解散并删除")
+
+        print("D) 自定义令字合法性校验（前端 + 后端）")
+        tab_a.navigate(app_url + "/rooms/create")
+        tab_a.wait_text("创建房间")
+        tab_a.set_input_by_placeholder("2~30 个字符", f"非法令字房间{stamp}")
+        tab_a.eval("document.querySelector('input.el-radio__original[value=\"CUSTOM\"]').click()")
+        tab_a.wait_text("自定义令字")
+        tab_a.set_input_by_placeholder("输入单个汉字", "龘")
+        tab_a.click_button("创建房间")
+        tab_a.wait_text("不在合法令字库中", timeout=8)
+        assert tab_a.eval(r"/^\/rooms\/create$/.test(location.pathname)"), "非法令字不应创建成功"
+        tab_a.screenshot("n10_custom_keyword_invalid.png")
+        # 后端同样拒绝（即便绕过前端校验）
+        raw_resp = requests.post(
+            api_url + "/api/rooms",
+            json={"room_name": f"非法令字后端{stamp}", "keyword_mode": "CUSTOM",
+                  "custom_keyword": "龘", "timeout_seconds": 60},
+            headers={"Authorization": f"Bearer {token_a}"}, timeout=20,
+        )
+        assert raw_resp.status_code == 400, raw_resp.text
+        raw_body = raw_resp.json()
+        assert raw_body["code"] == 2007 and "不在合法令字库中" in raw_body["message"], raw_body
+        print("   非法令字被前端表单校验拦截，后端接口返回 2007 同样拒绝")
 
         all_errors = tab_a.errors() + tab_b.errors()
         if all_errors:

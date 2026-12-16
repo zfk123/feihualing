@@ -12,7 +12,9 @@ class Game(db.Model):
     __tablename__ = "games"
 
     id = Column(Integer, primary_key=True)
-    room_id = Column(Integer, ForeignKey("game_rooms.id"), nullable=False)
+    # 房间标识仅作记录引用；房间在等待解散/对局结束后即从数据库删除，故不设外键。
+    room_id = Column(Integer, nullable=False)
+    room_name = Column(String(30), nullable=False, default="", server_default="")
     keyword = Column(String(4), nullable=False)
     player1_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     player2_id = Column(Integer, ForeignKey("users.id"), nullable=False)
@@ -29,7 +31,6 @@ class Game(db.Model):
     finished_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=utcnow)
 
-    room = relationship("GameRoom")
     player1 = relationship("User", foreign_keys=[player1_id])
     player2 = relationship("User", foreign_keys=[player2_id])
     current_player = relationship("User", foreign_keys=[current_player_id])

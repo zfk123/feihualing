@@ -3,8 +3,9 @@ import time
 import pytest
 
 from app.extensions import db
-from app.models import Game, GameMove, GamePlayer, User
+from app.models import Game, GameMove, GamePlayer, Keyword, Poem, PoemLine, PoemLineKeyword, User
 from app.services import bot_service, game_service, room_service
+from app.utils.clock import utcnow
 from tests.helpers import auth, create_user, make_room, seed_poems, submit
 
 
@@ -192,6 +193,89 @@ def test_bot_plays_rounds_without_duplicates_and_resigns_when_exhausted(bot_env,
     assert db_game.end_reason == "RESIGNED"
     assert db_game.loser_id == bot_id
     assert db_game.winner_id == bot_env["uid"]
+
+
+def test_bot_selection_avoids_tainted_and_overlength_lines(bot_env, monkeypatch):
+    """选句优先避开念白/校勘标记行，且排除超出提交长度上限的候选行。"""
+    app = bot_env["app"]
+    kw = db.session.query(Keyword).filter_by(character="月").first()
+    poem = Poem(
+        title="残句测试", author="佚名", dynasty="唐", genre="诗",
+        content="□明月长空。\n月满西楼。",
+        normalized_content="□明月长空。\n月满西楼。",
+        source="test-fixture", content_hash="taint-test-hash", quality_flag="OK",
+        created_at=utcnow(),
+    )
+    db.session.add(poem)
+    db.session.flush()
+    tainted = PoemLine(poem_id=poem.id, line_index=0, original_text="□明月长空。",
+                       normalized_text="□明月长空。", match_text="明月长空")
+    clean = PoemLine(poem_id=poem.id, line_index=1, original_text="月满西楼。",
+                     normalized_text="月满西楼。", match_text="月满西楼")
+    db.session.add_all([tainted, clean])
+    db.session.flush()
+    for line in (tainted, clean):
+        db.session.add(PoemLineKeyword(poem_line_id=line.id, keyword_id=kw.id))
+    db.session.commit()
+
+    room = _create_room_with_bot(bot_env)
+    game_id = _start(bot_env, room["id"], human_first=True, monkeypatch=monkeypatch)
+    db.session.expire_all()
+    game = db.session.get(Game, game_id)
+    picked = {bot_service.choose_bot_line(game) for _ in range(20)}
+    assert picked and all("□" not in t for t in picked)
+    assert all("月" in t for t in picked)
+    # 汉字上限收紧 → 全部候选超限
+    monkeypatch.setitem(app.config, "MAX_SUBMIT_HANZI", 3)
+    db.session.expire_all()
+    assert bot_service.choose_bot_line(db.session.get(Game, game_id)) is None
+    # 还原汉字上限，收紧原始文本上限 → 全部候选超限
+    monkeypatch.setitem(app.config, "MAX_SUBMIT_HANZI", 50)
+    monkeypatch.setitem(app.config, "MAX_SUBMIT_RAW_CHARS", 4)
+    db.session.expire_all()
+    assert bot_service.choose_bot_line(db.session.get(Game, game_id)) is None
+
+
+def test_bot_resigns_when_all_candidates_overlength(bot_env, monkeypatch):
+    app = bot_env["app"]
+    room = _create_room_with_bot(bot_env)
+    bot_id = [p for p in room["players"] if p["is_bot"]][0]["id"]
+    game_id = _start(bot_env, room["id"], human_first=True, monkeypatch=monkeypatch)
+    body = submit(bot_env["client"], bot_env["token"], game_id, "举头望明月").get_json()
+    assert body["data"]["valid"] is True
+    monkeypatch.setitem(app.config, "MAX_SUBMIT_HANZI", 3)
+    assert bot_service.perform_bot_move(game_id) is True
+    db.session.expire_all()
+    db_game = db.session.get(Game, game_id)
+    assert db_game.status == "FINISHED" and db_game.end_reason == "RESIGNED"
+    assert db_game.loser_id == bot_id and db_game.winner_id == bot_env["uid"]
+
+
+def test_bot_retries_after_validation_error(bot_env, monkeypatch):
+    """首次选句被判校验错误（如超长）时自动换句重试，不沉默到超时。"""
+    room = _create_room_with_bot(bot_env)
+    game_id = _start(bot_env, room["id"], human_first=True, monkeypatch=monkeypatch)
+    body = submit(bot_env["client"], bot_env["token"], game_id, "举头望明月").get_json()
+    assert body["data"]["valid"] is True
+
+    real_choose = bot_service.choose_bot_line
+    calls = []
+
+    def flaky_choose(game, exclude_texts=None):
+        calls.append(set(exclude_texts or set()))
+        if len(calls) == 1:
+            return "月" * 60  # 超过 MAX_SUBMIT_HANZI=50 → VALIDATION_ERROR
+        return real_choose(game, exclude_texts=exclude_texts)
+
+    monkeypatch.setattr(bot_service, "choose_bot_line", flaky_choose)
+    assert bot_service.perform_bot_move(game_id) is True
+    assert len(calls) == 2
+    assert "月" * 60 in calls[1]  # 失败文本被排除后换句
+    db.session.expire_all()
+    db_game = db.session.get(Game, game_id)
+    assert db_game.status == "PLAYING" and db_game.turn_number == 3
+    moves = db.session.query(GameMove).filter_by(game_id=game_id).order_by(GameMove.id).all()
+    assert len(moves) == 2 and moves[1].is_valid is True
 
 
 # ---------- 调度钩子 ----------

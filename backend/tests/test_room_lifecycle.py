@@ -33,18 +33,20 @@ def test_host_leave_transfers_host_and_both_leave_dissolves(env):
     resp = client.post(f"/api/rooms/{room['id']}/start", headers=auth(host["token"]))
     assert resp.status_code == 403 and resp.get_json()["code"] == 2004
 
-    # 最后一名玩家离开 → 房间自动解散
+    # 最后一名玩家离开 → 房间自动解散并从数据库删除
     body = client.post(f"/api/rooms/{room['id']}/leave", headers=auth(guest["token"])).get_json()
     assert body["code"] == 0
-    detail = client.get(f"/api/rooms/{room['id']}", headers=auth(guest["token"])).get_json()["data"]
-    assert detail["status"] == "CLOSED"
-    assert detail["player_count"] == 0
-    # 解散后不可再加入
+    resp = client.get(f"/api/rooms/{room['id']}", headers=auth(guest["token"]))
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
+    assert db.session.get(GameRoom, room["id"]) is None
+    assert db.session.query(GamePlayer).filter_by(room_id=room["id"]).count() == 0
+    # 解散后不可再加入（房间已不存在）
     carol = create_third_player(client)
     resp = client.post(f"/api/rooms/{room['id']}/join", headers=auth(carol["token"]))
-    assert resp.status_code == 409 and resp.get_json()["code"] == 2003
-    # 已解散房间重复离开幂等
-    assert client.post(f"/api/rooms/{room['id']}/leave", headers=auth(guest["token"])).get_json()["code"] == 0
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
+    # 已解散房间再次离开 → 房间不存在
+    resp = client.post(f"/api/rooms/{room['id']}/leave", headers=auth(guest["token"]))
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
 
 
 def test_guest_leaves_then_host_leaves_dissolves_room(env):
@@ -57,10 +59,11 @@ def test_guest_leaves_then_host_leaves_dissolves_room(env):
     detail = client.get(f"/api/rooms/{room['id']}", headers=auth(host["token"])).get_json()["data"]
     assert detail["status"] == "WAITING" and detail["player_count"] == 1
     assert detail["host"]["id"] == host["id"]
-    # 房主再离开 → 房间解散
+    # 房主再离开 → 房间解散并从数据库删除
     client.post(f"/api/rooms/{room['id']}/leave", headers=auth(host["token"]))
-    detail = client.get(f"/api/rooms/{room['id']}", headers=auth(host["token"])).get_json()["data"]
-    assert detail["status"] == "CLOSED" and detail["player_count"] == 0
+    resp = client.get(f"/api/rooms/{room['id']}", headers=auth(host["token"]))
+    assert resp.status_code == 404 and resp.get_json()["code"] == 2001
+    assert db.session.get(GameRoom, room["id"]) is None
     assert db.session.query(GamePlayer).filter_by(room_id=room["id"]).count() == 0
 
 
@@ -82,13 +85,12 @@ def test_cleanup_member_if_disconnected_respects_online_sids(env):
     assert db.session.query(GamePlayer).filter_by(room_id=room["id"]).count() == 1
     db_room = db.session.get(GameRoom, room["id"])
     assert db_room.status == "WAITING" and db_room.host_id == host["id"]
-    # 房主断线清理 → 无剩余玩家 → 房间自动解散
+    # 房主断线清理 → 无剩余玩家 → 房间自动解散并删除
     assert room_service.cleanup_member_if_disconnected(host["id"], room["id"]) is True
     db.session.expire_all()
-    db_room = db.session.get(GameRoom, room["id"])
-    assert db_room.status == "CLOSED"
+    assert db.session.get(GameRoom, room["id"]) is None
     assert db.session.query(GamePlayer).filter_by(room_id=room["id"]).count() == 0
-    # 已解散后重复调用无副作用
+    # 已解散（记录已删除）后重复调用无副作用
     assert room_service.cleanup_member_if_disconnected(host["id"], room["id"]) is False
 
 
@@ -107,7 +109,7 @@ def test_socket_disconnect_triggers_room_cleanup(env):
     db.session.remove()
     deadline = time.time() + 4
     while time.time() < deadline:
-        # 查询后立即释放会话，避免持有 BEGIN IMMEDIATE 写锁影响清理线程
+        # 查询后立即释放会话，避免测试会话滞留连接
         db.session.remove()
         removed = db.session.query(GamePlayer).filter_by(
             room_id=room["id"], user_id=guest["id"]).count() == 0
@@ -123,10 +125,10 @@ def test_socket_disconnect_triggers_room_cleanup(env):
     deadline = time.time() + 4
     while time.time() < deadline:
         db.session.remove()
-        closed = db.session.get(GameRoom, room["id"]).status == "CLOSED"
+        gone = db.session.get(GameRoom, room["id"]) is None
         db.session.remove()
-        if closed:
+        if gone:
             break
         time.sleep(0.05)
-    assert db.session.get(GameRoom, room["id"]).status == "CLOSED"
+    assert db.session.get(GameRoom, room["id"]) is None
     assert db.session.query(GamePlayer).filter_by(room_id=room["id"]).count() == 0

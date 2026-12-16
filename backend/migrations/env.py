@@ -72,6 +72,53 @@ def run_migrations_offline():
         context.run_migrations()
 
 
+def _run_online_with_migration_engine(conf_args):
+    """SQLite 迁移专用连接：建连时不启用 PRAGMA foreign_keys。
+
+    SQLite 的 PRAGMA foreign_keys 无法在事务内切换（运行期连接始终开启外键），
+    但迁移可能需要重建被引用的表或清理被引用行；因此迁移连接使用独立 Engine
+    并临时移除全局 connect 钩子，仅在迁移进程内关闭外键强制。
+    """
+    import sqlite3
+
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.engine import Engine
+
+    from app import extensions as app_extensions
+
+    event.remove(Engine, "connect", app_extensions._sqlite_on_connect)
+    migration_engine = create_engine(
+        get_engine_url().replace("%%", "%"),
+        future=True,
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+
+    @event.listens_for(migration_engine, "connect")
+    def _migration_sqlite_connect(dbapi_connection, connection_record):
+        if isinstance(dbapi_connection, sqlite3.Connection):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            # 不执行 PRAGMA foreign_keys=ON：迁移期间外键强制保持关闭
+            cursor.close()
+            dbapi_connection.isolation_level = None
+    # 注意：事务开始仍由 app.extensions 注册的全局 begin 监听器发出 BEGIN IMMEDIATE
+
+    try:
+        with migration_engine.connect() as connection:
+            context.configure(
+                connection=connection,
+                target_metadata=get_metadata(),
+                **conf_args
+            )
+            with context.begin_transaction():
+                context.run_migrations()
+    finally:
+        migration_engine.dispose()
+        event.listen(Engine, "connect", app_extensions._sqlite_on_connect)
+
+
 def run_migrations_online():
     """Run migrations in 'online' mode.
 
@@ -93,6 +140,10 @@ def run_migrations_online():
     conf_args = current_app.extensions['migrate'].configure_args
     if conf_args.get("process_revision_directives") is None:
         conf_args["process_revision_directives"] = process_revision_directives
+
+    if get_engine().dialect.name == "sqlite":
+        _run_online_with_migration_engine(conf_args)
+        return
 
     connectable = get_engine()
 

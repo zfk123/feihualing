@@ -71,7 +71,7 @@ def create_room(user: User, data: dict) -> GameRoom:
     if mode == KeywordMode.CUSTOM.value:
         custom = validate_keyword_character(data.get("custom_keyword"), "自定义令字")
         if not poem_service.is_playable_keyword(custom):
-            raise APIError(Err.INVALID_KEYWORD, f"自定义令字「{custom}」不在令字库中")
+            raise APIError(Err.INVALID_KEYWORD, f"自定义令字「{custom}」不在合法令字库中，请重新输入")
     now = utcnow()
     room = GameRoom(
         room_name=room_name, host_id=user.id, status=WAITING, keyword_mode=mode,
@@ -91,45 +91,46 @@ def get_room(room_id: int) -> GameRoom:
     return room
 
 
-def list_rooms(user: User, status_filter: Optional[str], page: int, page_size: int):
-    valid_statuses = {s.value for s in RoomStatus}
-    query = db.session.query(GameRoom)
-    if status_filter:
-        if status_filter not in valid_statuses:
-            raise APIError(Err.VALIDATION_ERROR, "status 取值不合法")
-        query = query.filter(GameRoom.status == status_filter)
+def list_rooms(user: User, page: int, page_size: int):
+    """游戏大厅列表：只展示仍有一席空位的等待房间（status=WAITING 且恰好 1 人）。
+    已满员等待、进行中、已结束/已解散的房间均不在大厅展示。"""
+    count_sub = (
+        db.session.query(
+            GamePlayer.room_id.label("room_id"),
+            func.count(GamePlayer.id).label("cnt"),
+        )
+        .group_by(GamePlayer.room_id).subquery()
+    )
+    query = (
+        db.session.query(GameRoom)
+        .join(count_sub, count_sub.c.room_id == GameRoom.id)
+        .filter(GameRoom.status == WAITING, count_sub.c.cnt == 1)
+    )
     total = query.count()
     rooms = (
         query.order_by(GameRoom.created_at.desc(), GameRoom.id.desc())
         .offset((page - 1) * page_size).limit(page_size).all()
     )
     room_ids = [room.id for room in rooms]
-    counts = {}
     my_room_ids = set()
     if room_ids:
-        counts = dict(
-            db.session.query(GamePlayer.room_id, func.count(GamePlayer.id))
-            .filter(GamePlayer.room_id.in_(room_ids)).group_by(GamePlayer.room_id).all()
-        )
         my_room_ids = {
             rid for (rid,) in db.session.query(GamePlayer.room_id)
             .filter(GamePlayer.user_id == user.id, GamePlayer.room_id.in_(room_ids)).all()
         }
     items = []
     for room in rooms:
-        count = int(counts.get(room.id, 0))
         host = db.session.get(User, room.host_id)
-        can_join = room.status == WAITING and count < 2 and room.id not in my_room_ids
         items.append({
             "id": room.id,
             "room_name": room.room_name,
             "host": {"id": host.id, "username": host.username} if host else None,
-            "player_count": count,
+            "player_count": 1,
             "max_players": 2,
             "status": room.status,
             "keyword_mode": room.keyword_mode,
             "timeout_seconds": room.timeout_seconds,
-            "can_join": can_join,
+            "can_join": room.id not in my_room_ids,
             "created_at": to_iso(room.created_at),
         })
     return items, total
@@ -168,25 +169,35 @@ def join_room(user: User, room_id: int) -> GameRoom:
         return room
 
 
-def _remove_member_and_maybe_dissolve(room: GameRoom, user_id: int, now) -> None:
-    """移除成员；房主离开且仍有其他玩家 → 房主移交给最早加入者；
-    房间已无剩余玩家 → 自动解散（status=CLOSED）。"""
-    gp = db.session.query(GamePlayer).filter_by(room_id=room.id, user_id=user_id).first()
-    if gp is not None:
-        db.session.delete(gp)
-        db.session.flush()
+def _leave_locked(room: GameRoom, user_id: int, now):
+    """锁内执行成员离开。返回 (dissolved, room_snapshot)：
+    - 房主离开且仍有其他玩家 → 房主移交给最早加入者，房间保留（dissolved=False）；
+    - 房间已无剩余成员 → 解散：成员清空且房间记录从数据库删除（dissolved=True，
+      快照在删除前生成，status=CLOSED，用于事件广播）。"""
+    db.session.query(GamePlayer).filter_by(room_id=room.id, user_id=user_id).delete(
+        synchronize_session=False)
+    db.session.flush()
+    db.session.expire(room, ["players"])
     remaining = (
         db.session.query(GamePlayer).filter_by(room_id=room.id)
         .order_by(GamePlayer.id).all()
     )
     if not remaining:
         room.status = RoomStatus.CLOSED.value
-    elif room.host_id == user_id:
+        room.updated_at = now
+        db.session.flush()
+        snapshot = serialize_room(room)
+        db.session.delete(room)
+        return True, snapshot
+    if room.host_id == user_id:
         room.host_id = remaining[0].user_id
+        db.session.expire(room, ["host"])
     room.updated_at = now
+    db.session.flush()
+    return False, serialize_room(room)
 
 
-def leave_room(user: User, room_id: int) -> GameRoom:
+def leave_room(user: User, room_id: int) -> Optional[GameRoom]:
     with room_lock(room_id):
         room = db.session.get(GameRoom, room_id)
         if room is None:
@@ -196,15 +207,19 @@ def leave_room(user: User, room_id: int) -> GameRoom:
         gp = db.session.query(GamePlayer).filter_by(room_id=room_id, user_id=user.id).first()
         if gp is None:
             if room.status in (RoomStatus.CLOSED.value, RoomStatus.FINISHED.value):
-                return room  # 已解散/已结束：幂等
+                return room  # 遗留状态兼容：幂等
             raise APIError(Err.NOT_IN_ROOM)
         now = utcnow()
         if room.status == WAITING:
-            _remove_member_and_maybe_dissolve(room, user.id, now)
-        else:
-            # 已结束房间：仅移除成员记录，不改变房间状态
-            db.session.delete(gp)
-            room.updated_at = now
+            dissolved, snapshot = _leave_locked(room, user.id, now)
+            db.session.commit()
+            socket_notify.emit_room_event(room_id, "player_left", {
+                "room_id": room_id, "user_id": user.id, "room": snapshot,
+            })
+            return None if dissolved else db.session.get(GameRoom, room_id)
+        # 遗留 FINISHED 状态房间：仅移除成员记录
+        db.session.delete(gp)
+        room.updated_at = now
         db.session.commit()
         room = db.session.get(GameRoom, room_id)
         socket_notify.emit_room_event(room_id, "player_left", {
@@ -215,7 +230,7 @@ def leave_room(user: User, room_id: int) -> GameRoom:
 
 def cleanup_member_if_disconnected(user_id: int, room_id: int) -> bool:
     """Socket 断线宽限期结束后调用：若用户已无任何在线连接且仍在等待房间中，
-    则按离开处理（房主移交 / 无剩余玩家时房间自动解散）。"""
+    则按离开处理（房主移交 / 无剩余玩家时房间自动解散并删除）。"""
     if socket_notify.sids_for_user(user_id):
         return False
     with room_lock(room_id):
@@ -228,11 +243,10 @@ def cleanup_member_if_disconnected(user_id: int, room_id: int) -> bool:
         if socket_notify.sids_for_user(user_id):
             return False  # 宽限期内已重连
         now = utcnow()
-        _remove_member_and_maybe_dissolve(room, user_id, now)
+        dissolved, snapshot = _leave_locked(room, user_id, now)
         db.session.commit()
-        room = db.session.get(GameRoom, room_id)
         socket_notify.emit_room_event(room_id, "player_left", {
-            "room_id": room_id, "user_id": user_id, "room": serialize_room(room),
+            "room_id": room_id, "user_id": user_id, "room": snapshot,
         })
         return True
 
@@ -263,7 +277,7 @@ def update_room(user: User, room_id: int, data: dict) -> GameRoom:
             custom = raw_custom if raw_custom is not None else room.custom_keyword
             char = validate_keyword_character(custom, "自定义令字")
             if not poem_service.is_playable_keyword(char):
-                raise APIError(Err.INVALID_KEYWORD, f"自定义令字「{char}」不在令字库中")
+                raise APIError(Err.INVALID_KEYWORD, f"自定义令字「{char}」不在合法令字库中，请重新输入")
             room.keyword_mode = KeywordMode.CUSTOM.value
             room.custom_keyword = char
         else:
@@ -309,7 +323,7 @@ def start_game(user: User, room_id: int) -> dict:
         if room.keyword_mode == KeywordMode.CUSTOM.value:
             keyword = validate_keyword_character(room.custom_keyword, "自定义令字")
             if not poem_service.is_playable_keyword(keyword):
-                raise APIError(Err.INVALID_KEYWORD, f"自定义令字「{keyword}」不在令字库中")
+                raise APIError(Err.INVALID_KEYWORD, f"自定义令字「{keyword}」不在合法令字库中，请重新输入")
         else:
             keyword = poem_service.get_random_playable_keyword()
 
@@ -335,7 +349,8 @@ def start_game(user: User, room_id: int) -> dict:
         p1_id, p2_id = players[0].user_id, players[1].user_id
         first_player = secrets.choice([p1_id, p2_id])
         game = Game(
-            room_id=room_id, keyword=keyword, player1_id=p1_id, player2_id=p2_id,
+            room_id=room_id, room_name=room.room_name, keyword=keyword,
+            player1_id=p1_id, player2_id=p2_id,
             current_player_id=first_player, status=GameStatus.PLAYING.value,
             timeout_seconds=room.timeout_seconds, turn_number=1,
             turn_started_at=now, turn_deadline=deadline,

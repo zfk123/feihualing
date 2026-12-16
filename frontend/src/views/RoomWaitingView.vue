@@ -96,8 +96,8 @@
       </div>
 
       <el-dialog v-model="editVisible" title="修改房间设置" width="480px">
-        <el-form :model="editForm" label-width="96px">
-          <el-form-item label="房间名称">
+        <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-width="96px">
+          <el-form-item label="房间名称" prop="room_name">
             <el-input v-model="editForm.room_name" maxlength="30" show-word-limit />
           </el-form-item>
           <el-form-item label="令字模式">
@@ -106,7 +106,7 @@
               <el-radio value="CUSTOM">自定义令字</el-radio>
             </el-radio-group>
           </el-form-item>
-          <el-form-item v-if="editForm.keyword_mode === 'CUSTOM'" label="自定义令字">
+          <el-form-item v-if="editForm.keyword_mode === 'CUSTOM'" label="自定义令字" prop="custom_keyword">
             <el-input v-model="editForm.custom_keyword" maxlength="1" style="width: 140px" placeholder="单个汉字" />
           </el-form-item>
           <el-form-item label="回合时限">
@@ -129,11 +129,11 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Setting, VideoPlay } from '@element-plus/icons-vue'
-import { gameApi, roomApi } from '@/api'
+import { gameApi, poemApi, roomApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { connectSocket } from '@/utils/socket'
 import { ROOM_STATUS_LABELS, ROOM_STATUS_TAG_TYPES, formatTime } from '@/utils/format'
@@ -150,6 +150,38 @@ const editVisible = ref(false)
 const saving = ref(false)
 const timeoutOptions = [30, 45, 60, 75, 90, 105, 120]
 const editForm = reactive({ room_name: '', keyword_mode: 'RANDOM', custom_keyword: '', timeout_seconds: 60 })
+const editFormRef = ref()
+const editRules = {
+  room_name: [
+    {
+      validator: (_r, value, callback) => {
+        const v = (value || '').trim()
+        if (v.length < 2 || v.length > 30) callback(new Error('房间名称长度需为 2~30 个字符'))
+        else if (!/^[一-鿿A-Za-z0-9]+$/.test(v)) callback(new Error('房间名称只能包含中文、英文和数字'))
+        else callback()
+      },
+      trigger: 'blur',
+    },
+  ],
+  custom_keyword: [
+    {
+      async validator(_r, value) {
+        if (editForm.keyword_mode !== 'CUSTOM') return
+        const v = (value || '').trim()
+        if (!v || !/^[一-鿿]$/.test(v)) throw new Error('自定义令字必须是单个汉字')
+        let data
+        try {
+          data = await poemApi.keywords({ search: v, playable_only: 'true', page_size: 1 })
+        } catch (e) {
+          throw new Error('令字库校验失败，请稍后重试')
+        }
+        const inLib = (data.items || []).some((it) => it.character === v && it.is_playable)
+        if (!inLib) throw new Error(`「${v}」不在合法令字库中，请重新输入`)
+      },
+      trigger: 'blur',
+    },
+  ],
+}
 
 const isHost = computed(() => !!room.value && auth.userId === room.value.host?.id)
 const isMember = computed(() => !!room.value?.players?.some((p) => p.id === auth.userId))
@@ -333,9 +365,14 @@ function openEdit() {
   editForm.custom_keyword = room.value.custom_keyword || ''
   editForm.timeout_seconds = room.value.timeout_seconds
   editVisible.value = true
+  nextTick(() => editFormRef.value?.clearValidate())
 }
 
 async function saveEdit() {
+  if (editFormRef.value) {
+    const valid = await editFormRef.value.validate().catch(() => false)
+    if (!valid) return
+  }
   saving.value = true
   try {
     const payload = {

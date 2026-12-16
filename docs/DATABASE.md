@@ -10,7 +10,7 @@ erDiagram
     users ||--o{ game_rooms : "host_id"
     users ||--o{ game_players : "user_id"
     game_rooms ||--o{ game_players : "room_id"
-    game_rooms ||--o{ games : "room_id"
+    game_rooms ||..o{ games : "room_id（逻辑引用，无外键；房间结束即删除，名称存 games.room_name 快照）"
     users ||--o{ games : "player1_id/player2_id/current_player_id/winner_id/loser_id"
     games ||--o{ game_moves : "game_id"
     users ||--o{ game_moves : "player_id"
@@ -129,7 +129,7 @@ erDiagram
 | id | INTEGER PK | |
 | room_name | VARCHAR(30) NOT NULL | 2~30 字符，中文/英文/数字 |
 | host_id | INTEGER NOT NULL FK users.id | 房主 |
-| status | VARCHAR(10) NOT NULL DEFAULT 'WAITING' | `WAITING`/`PLAYING`/`FINISHED`/`CLOSED` |
+| status | VARCHAR(10) NOT NULL DEFAULT 'WAITING' | `WAITING`/`PLAYING`（`FINISHED`/`CLOSED` 仅保留为事件快照兼容值；对局结束或最后一名玩家离开后房间行即删除，不落库） |
 | keyword_mode | VARCHAR(10) NOT NULL | `RANDOM` / `CUSTOM` |
 | custom_keyword | VARCHAR(4) NULL | 仅 CUSTOM 模式 |
 | timeout_seconds | INTEGER NOT NULL DEFAULT 60 | CheckConstraint `30 <= timeout_seconds <= 120` |
@@ -150,14 +150,16 @@ erDiagram
 - 唯一：`uq_game_players_room_user (room_id, user_id)`（防重复加入）；索引 `user_id`。
 - 每房间最多 2 人由业务层 + 房间锁 + 状态校验保证。
 - 机器人玩家（`users.is_bot=1`）同样是 `game_players` 成员，与真人玩家无差别参与对局与历史记录。
-- 成员离线/离开处理：房主离开时若仍有其他成员则 `game_rooms.host_id` 移交最早加入者；房间无剩余成员时 `status=CLOSED`（自动解散）。
+- 成员离线/离开处理：房主离开时若仍有其他成员则 `game_rooms.host_id` 移交最早加入者；房间无剩余成员时自动解散——删除全部该房间的 `game_players` 行并在同一事务中删除 `game_rooms` 行。对局结算成功时同样清空房间成员并删除房间行。
+- 大厅展示口径：只列出仍有空位的等待房间（`status='WAITING'` 且成员数恰好 1）。
 
 ### 2.9 games — 对局
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | id | INTEGER PK | |
-| room_id | INTEGER NOT NULL FK game_rooms.id | |
+| room_id | INTEGER NOT NULL（无外键） | 房间标识（逻辑引用）；房间在结算/解散后删除，故不设外键 |
+| room_name | VARCHAR(30) NOT NULL DEFAULT '' | 房间名称快照（开局时从 game_rooms 复制；历史/结果页展示用，不依赖房间行） |
 | keyword | VARCHAR(4) NOT NULL | 本局令字 |
 | player1_id | INTEGER NOT NULL FK users.id | 先加入者（房主） |
 | player2_id | INTEGER NOT NULL FK users.id | 后加入者 |
@@ -257,9 +259,9 @@ erDiagram
 
 ## 3. 设计要点与约束
 
-- **单次结算**：`games` 的条件 UPDATE（`WHERE id=? AND status='PLAYING' AND turn_number=?` 或 `status='PLAYING'`）依赖事务与写锁（SQLite `BEGIN IMMEDIATE`）；`turn_number` 变化用于提交 CAS。
+- **单次结算**：`games` 的条件 UPDATE（`WHERE id=? AND status='PLAYING' AND turn_number=?` 或 `status='PLAYING'`）依赖事务与写锁（写事务在首条写语句前以 SQLite `BEGIN IMMEDIATE` 开启，读语句不占锁）；`turn_number` 变化用于提交 CAS。结算成功（rowcount=1）的同一事务内删除该房间的 `game_players` 与 `game_rooms` 记录。
 - **CheckConstraint**：`game_rooms.timeout_seconds` 与 `games.timeout_seconds` 均在数据库层限制 30~120，业务层再校验一次。
-- **删除策略**：用户、对局、诗词均不做级联删除；`poem_lines`/`poem_line_keywords` 随诗作级联（仅导入侧）。错题硬删除。
-- **迁移原则**：每次模型变更通过 Flask-Migrate 生成迁移脚本；迁移不得删除已有用户/对局/诗词数据（只增不改不删）；初始迁移一次建全全部表。
-- **MySQL 迁移注意**：DATETIME 统一 UTC 存储；部分唯一索引在 MySQL 用唯一索引 + 服务层判定替代；`BEGIN IMMEDIATE` 替换为 InnoDB 事务 + `SELECT ... FOR UPDATE`；文本列字符集 `utf8mb4`。模型字段类型均为通用类型（Integer/String/Text/DateTime/Boolean），无 SQLite 专有类型。
+- **删除策略**：用户、对局、诗词均不做级联删除；`poem_lines`/`poem_line_keywords` 随诗作级联（仅导入侧）。错题硬删除。房间按生命周期清理：对局结束/等待房间无剩余成员时删除房间与其成员记录（历史对局通过 `games.room_name` 快照展示房间名）。
+- **迁移原则**：每次模型变更通过 Flask-Migrate 生成迁移脚本；迁移不得删除已有用户/对局/诗词数据（只增不改不删）；初始迁移一次建全全部表。例外：迁移 `c8a1f0d2e3b4` 按产品需求为 `games` 增加 `room_name` 快照（并回填）、移除 `games.room_id` 外键并清理历史遗留的 `CLOSED`/`FINISHED` 房间记录；SQLite 无法在事务内切换 `PRAGMA foreign_keys`，故 `migrations/env.py` 为迁移使用独立连接（不开启外键强制）。
+- **MySQL 迁移注意**：DATETIME 统一 UTC 存储；部分唯一索引在 MySQL 用唯一索引 + 服务层判定替代；SQLite 写事务的 `BEGIN IMMEDIATE` 替换为 InnoDB 事务 + `SELECT ... FOR UPDATE`；文本列字符集 `utf8mb4`。模型字段类型均为通用类型（Integer/String/Text/DateTime/Boolean），无 SQLite 专有类型。
 - **统计口径**：总对局数 = 已结束对局（win+loss）；胜率 = wins / (wins+losses)（无对局为 0）；累计有效提交 = `game_moves.is_valid=1` 计数；错题数 = `mistakes` 计数。
