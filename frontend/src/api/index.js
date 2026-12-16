@@ -1,0 +1,45 @@
+import http from './http'
+
+export const authApi = {
+  register: (payload) => http.post('/auth/register', payload),
+  login: (payload) => http.post('/auth/login', payload),
+  logout: () => http.post('/auth/logout'),
+  me: () => http.get('/auth/me'),
+  changePassword: (payload) => http.post('/auth/change-password', payload),
+}
+
+export const roomApi = {
+  create: (payload) => http.post('/rooms', payload),
+  list: (params) => http.get('/rooms', { params }),
+  detail: (id) => http.get(`/rooms/${id}`),
+  join: (id) => http.post(`/rooms/${id}/join`),
+  leave: (id) => http.post(`/rooms/${id}/leave`),
+  update: (id, payload) => http.post(`/rooms/${id}/update`, payload),
+  start: (id) => http.post(`/rooms/${id}/start`),
+  addBot: (id) => http.post(`/rooms/${id}/add-bot`),
+}
+
+export const gameApi = {
+  list: (params) => http.get('/games', { params }),
+  detail: (id) => http.get(`/games/${id}`),
+  submit: (id, payload) => http.post(`/games/${id}/submit`, payload),
+  resign: (id, payload) => http.post(`/games/${id}/resign`, payload),
+}
+
+export const mistakeApi = {
+  list: (params) => http.get('/mistakes', { params }),
+  detail: (id) => http.get(`/mistakes/${id}`),
+  remove: (id) => http.delete(`/mistakes/${id}`),
+}
+
+export const userApi = {
+  profile: () => http.get('/users/profile'),
+  statistics: () => http.get('/users/statistics'),
+}
+
+export const poemApi = {
+  search: (params) => http.get('/poems/search', { params }),
+  keywords: (params) => http.get('/poems/keywords', { params }),
+  keywordLines: (character, params) => http.get(`/poems/keyword/${encodeURIComponent(character)}`, { params }),
+  detail: (id) => http.get(`/poems/${id}`),
+}

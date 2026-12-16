@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+backend/.venv/
+.pytest_cache/
+
+# 敏感配置
+.env
+backend/.env
+
+# 数据库与运行时产物
+backend/data/*.db
+backend/data/*.db-*
+*.sqlite
+*.sqlite3
+
+# 下载的原始数据（可由 scripts/download_poetry.py 还原）
+backend/data/raw/chinese-poetry/
+backend/data/raw/manifest.json
+
+# Node / 前端构建
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 日志与临时文件
+*.log
+.DS_Store

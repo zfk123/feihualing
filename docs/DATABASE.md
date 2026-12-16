@@ -1,0 +1,265 @@
+# 数据库设计（DATABASE）
+
+数据库：SQLite（WAL 模式），由 Flask-Migrate（Alembic）管理结构变更；目标可迁移 MySQL。
+所有时间字段存 UTC；所有业务键 NOT NULL；主键均为 INTEGER 自增且非空。
+
+## 1. 关系总览
+
+```mermaid
+erDiagram
+    users ||--o{ game_rooms : "host_id"
+    users ||--o{ game_players : "user_id"
+    game_rooms ||--o{ game_players : "room_id"
+    game_rooms ||--o{ games : "room_id"
+    users ||--o{ games : "player1_id/player2_id/current_player_id/winner_id/loser_id"
+    games ||--o{ game_moves : "game_id"
+    users ||--o{ game_moves : "player_id"
+    poems ||--o{ poem_lines : "poem_id"
+    poems ||--o{ poem_sources : "poem_id"
+    poem_lines ||--o{ poem_line_keywords : "poem_line_id"
+    keywords ||--o{ poem_line_keywords : "keyword_id"
+    poem_lines ||--o{ game_moves : "poem_line_id (可空)"
+    poem_lines ||--o{ mistakes : "poem_line_id (可空)"
+    users ||--o{ mistakes : "user_id"
+    games ||--o{ mistakes : "game_id"
+    users ||--o{ idempotency_records : "user_id"
+    users ||--o{ revoked_tokens : "独立表(无FK)"
+```
+
+## 2. 表结构
+
+### 2.1 users — 用户
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| username | VARCHAR(30) NOT NULL UNIQUE | 2~30 字符，中文/英文/数字/下划线 |
+| password_hash | VARCHAR(255) NOT NULL | werkzeug 哈希，禁止明文 |
+| token_version | INTEGER NOT NULL DEFAULT 1 | 改密时 +1，使旧 JWT 失效 |
+| is_active | BOOLEAN NOT NULL DEFAULT 1 | |
+| is_bot | BOOLEAN NOT NULL DEFAULT 0 | 是否为机器人账号（人机对战自动创建，随机风雅昵称，不可登录） |
+| created_at | DATETIME NOT NULL | |
+| updated_at | DATETIME NOT NULL | |
+
+个人数据空间：错题本（mistakes.user_id）与统计信息（按需聚合）随用户创建天然存在，无需单独建表。
+
+### 2.2 poems — 诗词作品
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| title | VARCHAR(255) NOT NULL | 作品名；词取词牌名（部分带题目） |
+| author | VARCHAR(120) NOT NULL | 作者；缺失来源数据填"佚名"并标记 ANOMALY |
+| dynasty | VARCHAR(30) NOT NULL | 唐/宋/五代/元/先秦/汉/清 等（统一中文） |
+| content | TEXT NOT NULL | **原始正文**（段落以 `\n` 连接，绝不修改） |
+| genre | VARCHAR(30) NOT NULL | 诗/词/曲/诗经/楚辞 等 |
+| normalized_content | TEXT NOT NULL | 规范化正文（标点/空白规范化，不改汉字） |
+| source | VARCHAR(255) NOT NULL | 数据集来源标识（如 `chinese-poetry/全唐诗/poet.tang.0.json`） |
+| content_hash | CHAR(64) NOT NULL | sha256(换行统一后的原始正文) |
+| quality_flag | VARCHAR(16) NOT NULL DEFAULT 'OK' | `OK` / `ANOMALY`（异常/待核验，保留不删除） |
+| quality_note | TEXT NULL | 异常说明 |
+| created_at | DATETIME NOT NULL | |
+
+- 唯一：`uq_poems_title_author_hash (title, author, content_hash)` — 支撑导入幂等。
+- 索引：`title`、`author`、`dynasty`、`content_hash`。
+- 同文本多来源不丢失：同 (title, author, content_hash) 只建一条 poem，来源全部写入 poem_sources。
+- 同题标点变体（文本 hash 不同）各建一条 poem，均保留。
+
+### 2.3 poem_lines — 拆分后的诗句
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| poem_id | INTEGER NOT NULL FK poems.id ON DELETE CASCADE | |
+| line_index | INTEGER NOT NULL | 在原文中的顺序，从 0 起 |
+| original_text | TEXT NOT NULL | 拆句原文（含句末标点） |
+| normalized_text | TEXT NOT NULL | 标点/空白规范化文本 |
+| match_text | VARCHAR(80) NOT NULL | 仅汉字，匹配用 |
+
+- 唯一：`uq_poem_lines_poem_index (poem_id, line_index)`。
+- 索引：`match_text`（精确/前缀匹配核心索引）。
+
+### 2.4 poem_sources — 数据来源与核验（许可与核验分开记录）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| poem_id | INTEGER NOT NULL FK poems.id | |
+| source_name | VARCHAR(100) NOT NULL | `chinese-poetry` / `wikisource` 等 |
+| source_url | VARCHAR(500) NOT NULL | 文件/页面 URL |
+| source_type | VARCHAR(50) NOT NULL | `github_dataset` / `mediawiki_api` 等 |
+| source_version | VARCHAR(100) NULL | 仓库 commit SHA / 数据版本 |
+| source_revision | VARCHAR(100) NULL | 页面 revision id 等 |
+| license | VARCHAR(255) NULL | 来源许可（如 `MIT (repository)`，注明不覆盖上游文本） |
+| base_edition | VARCHAR(255) NULL | 底本说明 |
+| verification_status | VARCHAR(16) NOT NULL DEFAULT 'UNVERIFIED' | `UNVERIFIED` / `VERIFIED` / `DISPUTED` / `REJECTED` |
+| verification_note | TEXT NULL | 核验说明 |
+| fetched_at | DATETIME NOT NULL | 获取时间 |
+| verified_at | DATETIME NULL | 核验时间 |
+
+- 唯一：`uq_poem_sources_poem_source (poem_id, source_name, source_url)`；索引 `verification_status`。
+
+### 2.5 keywords — 字符/令字表
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| character | VARCHAR(4) NOT NULL UNIQUE | 单个汉字 |
+| line_count | INTEGER NOT NULL DEFAULT 0 | 包含该字的诗句数 |
+| is_playable | BOOLEAN NOT NULL DEFAULT 0 | 合法令字：`line_count >= 20`（阈值可配） |
+
+- 索引：`is_playable`、`line_count`。表保存全部出现过的汉字；`is_playable=1` 才是合法令字。
+- 随机模式从 `is_playable=1` 的可玩令字中均匀抽取。
+
+### 2.6 poem_line_keywords — 诗句↔汉字索引（多对多）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| poem_line_id | INTEGER NOT NULL FK poem_lines.id ON DELETE CASCADE | |
+| keyword_id | INTEGER NOT NULL FK keywords.id | |
+
+- 唯一：`uq_plk_line_keyword (poem_line_id, keyword_id)`；索引 `keyword_id`（按令字查诗句）。
+- 每条诗句的去重汉字各一行，标点与空白不入索引。
+
+### 2.7 game_rooms — 游戏房间
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| room_name | VARCHAR(30) NOT NULL | 2~30 字符，中文/英文/数字 |
+| host_id | INTEGER NOT NULL FK users.id | 房主 |
+| status | VARCHAR(10) NOT NULL DEFAULT 'WAITING' | `WAITING`/`PLAYING`/`FINISHED`/`CLOSED` |
+| keyword_mode | VARCHAR(10) NOT NULL | `RANDOM` / `CUSTOM` |
+| custom_keyword | VARCHAR(4) NULL | 仅 CUSTOM 模式 |
+| timeout_seconds | INTEGER NOT NULL DEFAULT 60 | CheckConstraint `30 <= timeout_seconds <= 120` |
+| created_at | DATETIME NOT NULL | |
+| updated_at | DATETIME NOT NULL | |
+
+- 索引：`status`、`host_id`、`created_at`。
+
+### 2.8 game_players — 房间玩家
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| room_id | INTEGER NOT NULL FK game_rooms.id | |
+| user_id | INTEGER NOT NULL FK users.id | |
+| joined_at | DATETIME NOT NULL | |
+
+- 唯一：`uq_game_players_room_user (room_id, user_id)`（防重复加入）；索引 `user_id`。
+- 每房间最多 2 人由业务层 + 房间锁 + 状态校验保证。
+- 机器人玩家（`users.is_bot=1`）同样是 `game_players` 成员，与真人玩家无差别参与对局与历史记录。
+- 成员离线/离开处理：房主离开时若仍有其他成员则 `game_rooms.host_id` 移交最早加入者；房间无剩余成员时 `status=CLOSED`（自动解散）。
+
+### 2.9 games — 对局
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| room_id | INTEGER NOT NULL FK game_rooms.id | |
+| keyword | VARCHAR(4) NOT NULL | 本局令字 |
+| player1_id | INTEGER NOT NULL FK users.id | 先加入者（房主） |
+| player2_id | INTEGER NOT NULL FK users.id | 后加入者 |
+| current_player_id | INTEGER NOT NULL FK users.id | 当前行动玩家 |
+| status | VARCHAR(10) NOT NULL | `PLAYING`/`FINISHED` |
+| winner_id | INTEGER NULL FK users.id | 结算后必填 |
+| loser_id | INTEGER NULL FK users.id | 结算后必填 |
+| end_reason | VARCHAR(24) NULL | `TIMEOUT`/`RESIGNED`/`INVALID_POEM`/`DUPLICATE_POEM`/`MISSING_KEYWORD`/`PLAYER_DISCONNECTED`/`NORMAL` |
+| timeout_seconds | INTEGER NOT NULL | CheckConstraint 30~120（开局时从房间复制） |
+| turn_number | INTEGER NOT NULL DEFAULT 1 | 当前回合号（CAS 用） |
+| turn_started_at | DATETIME NOT NULL | 本回合开始时间 |
+| turn_deadline | DATETIME NOT NULL | 本回合截止时间（服务器时间） |
+| started_at | DATETIME NOT NULL | |
+| finished_at | DATETIME NULL | |
+| created_at | DATETIME NOT NULL | |
+
+- 索引：`(status, turn_deadline)`（sweeper 扫描）、`room_id`、`player1_id`、`player2_id`、`current_player_id`。
+
+### 2.10 game_moves — 行动记录
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| game_id | INTEGER NOT NULL FK games.id | |
+| player_id | INTEGER NOT NULL FK users.id | |
+| poem_line_id | INTEGER NULL FK poem_lines.id | 命中句段的起始行；未命中为 NULL |
+| end_line_id | INTEGER NULL FK poem_lines.id | 命中句段的结束行 |
+| line_count | INTEGER NOT NULL DEFAULT 0 | 命中句段的行数（0 表示未命中） |
+| submitted_text | TEXT NOT NULL | 玩家原始输入 |
+| normalized_text | TEXT NOT NULL | 规范化输入 |
+| matched_text | VARCHAR(255) NULL | 命中句段的规范化文本（仅汉字） |
+| turn_number | INTEGER NOT NULL | 提交时回合号 |
+| submitted_at | DATETIME NOT NULL | 服务器接收时间 |
+| is_valid | BOOLEAN NOT NULL DEFAULT 0 | 有效提交 1 / 无效 0 |
+| error_type | VARCHAR(24) NULL | 无效原因：`POEM_NOT_FOUND`/`KEYWORD_MISSING`/`DUPLICATE` |
+| request_id | VARCHAR(64) NOT NULL | 客户端请求 ID |
+
+- 唯一：`uq_game_moves_game_request (game_id, request_id)`。
+- 部分唯一：`uq_game_moves_valid_text (game_id, matched_text) WHERE is_valid = 1`（判重兜底，SQLite 部分索引）。
+- 索引：`game_id`、`player_id`。
+- 无效提交（导致判负的三类）也会写入本表（`is_valid=0` + `error_type`），保证"完整对战记录"包含致负一手。
+
+### 2.11 mistakes — 个人错题本
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| user_id | INTEGER NOT NULL FK users.id | |
+| game_id | INTEGER NOT NULL FK games.id | |
+| keyword | VARCHAR(4) NOT NULL | 本局令字 |
+| original_input | TEXT NOT NULL | 用户原始输入 |
+| normalized_input | TEXT NOT NULL | 规范化输入 |
+| error_type | VARCHAR(24) NOT NULL | `POEM_NOT_FOUND` / `KEYWORD_MISSING` / `DUPLICATE` |
+| error_reason | TEXT NOT NULL | 可读原因 |
+| poem_line_id | INTEGER NULL FK poem_lines.id | 能关联时填写（KEYWORD_MISSING/DUPLICATE 的命中行） |
+| request_id | VARCHAR(64) NOT NULL | 来源请求 ID（信息性） |
+| created_at | DATETIME NOT NULL | |
+
+- 索引：`(user_id, created_at)`、`(user_id, keyword)`、`(user_id, error_type)`。
+- 不以 (user_id, 内容) 做唯一约束；重试去重由 idempotency_records 保证。
+- 超时、主动放弃不写入本表。删除为硬删除，仅限本人。
+
+### 2.12 revoked_tokens — 已吊销 JWT
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| jti | VARCHAR(64) NOT NULL UNIQUE | JWT ID |
+| revoked_at | DATETIME NOT NULL | |
+
+### 2.13 idempotency_records — 请求幂等记录
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| user_id | INTEGER NOT NULL FK users.id | |
+| request_id | VARCHAR(64) NOT NULL | 客户端 UUID |
+| endpoint | VARCHAR(32) NOT NULL | `submit` / `resign` |
+| game_id | INTEGER NULL | |
+| response_json | TEXT NOT NULL | 首次响应快照 |
+| created_at | DATETIME NOT NULL | |
+
+- 唯一：`uq_idempotency_user_request (user_id, request_id)`。
+
+### 2.14 import_runs — 数据导入批次记录
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | INTEGER PK | |
+| dataset | VARCHAR(60) NOT NULL | 数据集名 |
+| source_version | VARCHAR(100) NULL | commit SHA |
+| status | VARCHAR(16) NOT NULL | `RUNNING`/`DONE`/`FAILED` |
+| started_at | DATETIME NOT NULL | |
+| finished_at | DATETIME NULL | |
+| stats_json | TEXT NULL | 本批次统计 |
+| note | TEXT NULL | |
+
+## 3. 设计要点与约束
+
+- **单次结算**：`games` 的条件 UPDATE（`WHERE id=? AND status='PLAYING' AND turn_number=?` 或 `status='PLAYING'`）依赖事务与写锁（SQLite `BEGIN IMMEDIATE`）；`turn_number` 变化用于提交 CAS。
+- **CheckConstraint**：`game_rooms.timeout_seconds` 与 `games.timeout_seconds` 均在数据库层限制 30~120，业务层再校验一次。
+- **删除策略**：用户、对局、诗词均不做级联删除；`poem_lines`/`poem_line_keywords` 随诗作级联（仅导入侧）。错题硬删除。
+- **迁移原则**：每次模型变更通过 Flask-Migrate 生成迁移脚本；迁移不得删除已有用户/对局/诗词数据（只增不改不删）；初始迁移一次建全全部表。
+- **MySQL 迁移注意**：DATETIME 统一 UTC 存储；部分唯一索引在 MySQL 用唯一索引 + 服务层判定替代；`BEGIN IMMEDIATE` 替换为 InnoDB 事务 + `SELECT ... FOR UPDATE`；文本列字符集 `utf8mb4`。模型字段类型均为通用类型（Integer/String/Text/DateTime/Boolean），无 SQLite 专有类型。
+- **统计口径**：总对局数 = 已结束对局（win+loss）；胜率 = wins / (wins+losses)（无对局为 0）；累计有效提交 = `game_moves.is_valid=1` 计数；错题数 = `mistakes` 计数。

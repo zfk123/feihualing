@@ -1,0 +1,289 @@
+{
+  "generated_at": "2026-12-16T06:18:55",
+  "data_source": {
+    "source_name": "chinese-poetry",
+    "repo_url": "https://github.com/chinese-poetry/chinese-poetry",
+    "commit": "b8594f81a89752241442f2ce267d6f66f96704ee",
+    "fetched_at": "2026-12-16T06:16:46",
+    "license": "MIT"
+  },
+  "raw_files_count": 99,
+  "raw_records_total": 91559,
+  "excluded_files": [
+    {
+      "path": "五代诗词/huajianji/huajianji-0-preface.json",
+      "reason": "《花间集序》为散文，非诗词作品，不导入",
+      "exists": true
+    }
+  ],
+  "cleaned": {
+    "poems_total": 91002,
+    "poems_with_lines": 90679,
+    "anomaly_total": 337
+  },
+  "lines_total": 974405,
+  "authors_total": 5403,
+  "dynasty_distribution": [
+    {
+      "dynasty": "唐",
+      "count": 57615
+    },
+    {
+      "dynasty": "宋",
+      "count": 21142
+    },
+    {
+      "dynasty": "元",
+      "count": 11049
+    },
+    {
+      "dynasty": "五代",
+      "count": 542
+    },
+    {
+      "dynasty": "先秦",
+      "count": 370
+    },
+    {
+      "dynasty": "清",
+      "count": 258
+    },
+    {
+      "dynasty": "汉",
+      "count": 26
+    }
+  ],
+  "genre_distribution": [
+    {
+      "genre": "诗",
+      "count": 57668
+    },
+    {
+      "genre": "词",
+      "count": 21915
+    },
+    {
+      "genre": "曲",
+      "count": 11049
+    },
+    {
+      "genre": "诗经",
+      "count": 305
+    },
+    {
+      "genre": "楚辞",
+      "count": 65
+    }
+  ],
+  "duplicates": {
+    "records_skipped": 557,
+    "title_author_groups": 4795,
+    "exact_content_groups": 760
+  },
+  "anomalies": {
+    "total": 337,
+    "by_note": [
+      {
+        "note": "标题为空; 无法拆分诗句",
+        "count": 154
+      },
+      {
+        "note": "原文为空",
+        "count": 147
+      },
+      {
+        "note": "无法拆分诗句",
+        "count": 22
+      },
+      {
+        "note": "标题为空",
+        "count": 14
+      }
+    ]
+  },
+  "verification": {
+    "sources_total": 91546,
+    "by_status": {
+      "UNVERIFIED": 91546
+    },
+    "pending_verification": 91546
+  },
+  "import_failures": 0,
+  "datasets": [
+    {
+      "dataset": "全唐诗",
+      "dataset_key": "tang",
+      "status": "DONE",
+      "raw_files": 58,
+      "raw_records": 57607,
+      "inserted_poems": 57603,
+      "existing_poems": 0,
+      "duplicate_records": 4,
+      "anomalies": 171,
+      "sources_inserted": 57607,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "唐诗三百首",
+      "dataset_key": "tang300",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 366,
+      "inserted_poems": 12,
+      "existing_poems": 0,
+      "duplicate_records": 354,
+      "anomalies": 0,
+      "sources_inserted": 365,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "全宋词",
+      "dataset_key": "songci",
+      "status": "DONE",
+      "raw_files": 23,
+      "raw_records": 21053,
+      "inserted_poems": 21049,
+      "existing_poems": 0,
+      "duplicate_records": 4,
+      "anomalies": 0,
+      "sources_inserted": 21049,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "宋词三百首",
+      "dataset_key": "songci300",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 280,
+      "inserted_poems": 93,
+      "existing_poems": 0,
+      "duplicate_records": 187,
+      "anomalies": 0,
+      "sources_inserted": 280,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "花间集",
+      "dataset_key": "huajianji",
+      "status": "DONE",
+      "raw_files": 10,
+      "raw_records": 497,
+      "inserted_poems": 497,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "anomalies": 0,
+      "sources_inserted": 497,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "南唐二主词",
+      "dataset_key": "nantang",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 45,
+      "inserted_poems": 45,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "anomalies": 0,
+      "sources_inserted": 45,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "元曲",
+      "dataset_key": "yuanqu",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 11057,
+      "inserted_poems": 11049,
+      "existing_poems": 0,
+      "duplicate_records": 8,
+      "anomalies": 143,
+      "sources_inserted": 11049,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "诗经",
+      "dataset_key": "shijing",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 305,
+      "inserted_poems": 305,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "anomalies": 0,
+      "sources_inserted": 305,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "楚辞",
+      "dataset_key": "chuci",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 65,
+      "inserted_poems": 65,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "anomalies": 0,
+      "sources_inserted": 65,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "曹操诗集",
+      "dataset_key": "caocao",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 26,
+      "inserted_poems": 26,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "anomalies": 0,
+      "sources_inserted": 26,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "纳兰性德诗集",
+      "dataset_key": "nalan",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 258,
+      "inserted_poems": 258,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "anomalies": 1,
+      "sources_inserted": 258,
+      "failures": 0,
+      "reruns": 0
+    }
+  ],
+  "keyword_index": {
+    "min_lines": 20,
+    "keywords_total": 11693,
+    "keywords_playable": 6191,
+    "links_total": 5314770,
+    "elapsed_seconds": 16.93
+  },
+  "validation": {
+    "report_file": "validation_report_20261216_061753.json",
+    "generated_at": "2026-12-16T06:17:52",
+    "poems_without_lines": 176,
+    "lines_non_hanzi_or_empty": 0,
+    "line_length": {
+      "min": 1,
+      "max": 123,
+      "avg": 5.53,
+      "shorter_than_2": 3900,
+      "longer_than_30": 173
+    },
+    "duplicate_title_author_groups": 4795
+  }
+}

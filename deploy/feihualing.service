@@ -1,0 +1,29 @@
+[Unit]
+Description=Feihualing Poetry Battle Game (Flask + Flask-SocketIO, gevent)
+After=network.target
+
+[Service]
+Type=simple
+User=feihualing
+Group=feihualing
+WorkingDirectory=/opt/feihualing/backend
+EnvironmentFile=/opt/feihualing/backend/.env
+# SWEEPER_ENABLED=1 时应用启动即拉起后台超时扫描绿色线程（gunicorn 导入 WSGI app 时同样生效）
+ExecStart=/opt/feihualing/backend/.venv/bin/gunicorn -c /opt/feihualing/deploy/gunicorn.conf.py run:app
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=30
+# 日志进入 systemd journal：journalctl -u feihualing -f
+StandardOutput=journal
+StandardError=journal
+
+# 基础安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/feihualing/backend/data /opt/feihualing/backend/logs
+
+[Install]
+WantedBy=multi-user.target

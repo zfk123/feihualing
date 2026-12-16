@@ -1,0 +1,99 @@
+{
+  "generated_at": "2026-12-16T06:17:52",
+  "poems_total": 91002,
+  "poems_empty_content": 147,
+  "poems_without_lines": 176,
+  "authors_total": 5403,
+  "authors_anonymous": 565,
+  "anomaly_total": 337,
+  "anomaly_by_note": [
+    {
+      "note": "标题为空; 无法拆分诗句",
+      "count": 154
+    },
+    {
+      "note": "原文为空",
+      "count": 147
+    },
+    {
+      "note": "无法拆分诗句",
+      "count": 22
+    },
+    {
+      "note": "标题为空",
+      "count": 14
+    }
+  ],
+  "duplicate_exact_groups": 760,
+  "duplicate_title_author_groups": 4795,
+  "duplicate_title_author_samples": [
+    {
+      "title": "失调名",
+      "author": "无名氏",
+      "count": 220
+    },
+    {
+      "title": "前腔",
+      "author": "柯丹邱《荆钗记》",
+      "count": 135
+    },
+    {
+      "title": "前腔",
+      "author": "高明《蔡伯喈琵琶记》",
+      "count": 130
+    },
+    {
+      "title": "同前",
+      "author": "无名氏《张协状元》",
+      "count": 116
+    },
+    {
+      "title": "前腔",
+      "author": "徐田臣《杀狗记》",
+      "count": 115
+    },
+    {
+      "title": "前腔",
+      "author": "施惠《幽闺记》",
+      "count": 85
+    },
+    {
+      "title": "导引",
+      "author": "无名氏",
+      "count": 84
+    },
+    {
+      "title": "前腔",
+      "author": "刘唐卿《白兔记》",
+      "count": 81
+    },
+    {
+      "title": "鹧鸪天",
+      "author": "辛弃疾",
+      "count": 63
+    },
+    {
+      "title": "鹧鸪天",
+      "author": "无名氏",
+      "count": 60
+    }
+  ],
+  "lines_total": 974405,
+  "lines_non_hanzi_or_empty": 0,
+  "lines_non_hanzi_samples": [],
+  "line_length": {
+    "min": 1,
+    "max": 123,
+    "avg": 5.53,
+    "shorter_than_2": 3900,
+    "longer_than_30": 173
+  },
+  "keywords_total": 11693,
+  "keywords_playable": 6191,
+  "poem_line_keywords_total": 5314770,
+  "source_verification": {
+    "UNVERIFIED": 91546
+  },
+  "sources_total": 91546,
+  "poems_with_verified_source": 0
+}

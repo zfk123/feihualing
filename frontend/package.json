@@ -1,0 +1,25 @@
+{
+  "name": "feihualing-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "飞花令在线对战小游戏前端（Vue 3 + Element Plus）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "axios": "1.7.9",
+    "element-plus": "^2.14.9",
+    "pinia": "^4.1.0",
+    "socket.io-client": "^4.8.4",
+    "vue": "^3.5.47",
+    "vue-router": "^5.7.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "vite": "^8.4.4"
+  }
+}
