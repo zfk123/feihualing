@@ -1,10 +1,11 @@
 # 测试报告（TEST_REPORT）
 
-- 报告日期：2026-12-16
+- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证）
 - 测试环境：Windows 11 Pro for Workstations；Python 3.12.8；Node v26.15.0 / npm 11.21.3；
   Flask 3.1.3 / Flask-SQLAlchemy 3.1.1 / SQLAlchemy 2.1.10 / Flask-SocketIO 5.7.3 / gevent 26.9.0；
+  MySQL 8.4.9 / PyMySQL 1.1.3 / cryptography 51.0.1；
   Vue 3.5 / Vite 8.4.4 / Element Plus 2.14 / Pinia 4.1 / Vue Router 5.7 / axios 1.7.9 / socket.io-client 4.8；
-  测试数据库：每测试独立临时 SQLite 文件；真实数据联调：`backend/data/feihualing.db`（91,002 部作品）。
+  测试数据库：每测试独立临时 SQLite 文件；运行期与真实数据联调：MySQL 8 `feihualing` 库（数据由 `backend/data/feihualing.db` 迁移，91,002 部作品）。
 
 ## 1. 自动化测试（pytest）
 
@@ -45,8 +46,28 @@
 | test_concurrent_room_join_last_slot | 两人争抢房间最后一个名额 | 恰 1 成功 + 1 × 2002；房间人数 2 |
 | test_concurrent_double_start_same_room | 房主双击开始 | 两个请求返回同一 game_id；仅 1 局 |
 
-> 并发正确性的根基：事务内条件 UPDATE（CAS）+ 按需写事务（读语句自动提交不占锁，首条写语句前 `BEGIN IMMEDIATE`）+ 进程内分段可重入锁 + 幂等记录表，
+> 并发正确性的根基：事务内条件 UPDATE（CAS）+ InnoDB 事务/行锁 + 进程内分段可重入锁 + 幂等记录表（SQLite 测试模式下另启用按需写事务钩子，首条写语句前 `BEGIN IMMEDIATE`），
 > 详见 docs/ARCHITECTURE.md §7。
+
+### MySQL 迁移与运行验证（2026-12-17）
+
+- **环境**：MySQL 8.4.9（Windows 服务 `MySQL84`，数据库 `feihualing`，`utf8mb4 / utf8mb4_unicode_ci`，InnoDB）；驱动 PyMySQL 1.1.3 + cryptography 51.0.1。
+- **Alembic 全新迁移**：在空 MySQL 库执行 `flask --app run db upgrade`，迁移链 `3efed27f63b5 → 4b36355cd1e0 → c8a1f0d2e3b4 → e5b7c9d1a2f3 → a1b2c3d4e5f6 → b2c3d4e5f6a7 → c3d4e5f6a7b8` 全部成功，生成 14 张业务表 + `alembic_version`；与模型 `metadata.create_all` 结构逐表比对一致（仅列顺序、索引顺序与 MySQL 自动外键名等展示差异）。
+- **MySQL 兼容性修复**：
+  - `game_moves` 原 SQLite 部分唯一索引改为 `valid_text_key` 列 + `(game_id, valid_text_key)` 唯一索引（迁移 `b2c3d4e5f6a7`），回填旧有效提交 106 条，唯一性校验通过；
+  - `poem_lines.match_text` 历史数据最长 123 字符（SQLite 不校验 VARCHAR 长度），MySQL 严格模式报 `Data too long`，模型与迁移 `c3d4e5f6a7b8` 放宽至 `VARCHAR(255)`；
+  - 机器人随机选句按方言使用 `RAND()`（MySQL）/ `RANDOM()`（SQLite）；
+  - `c8a1f0d2e3b4` 删除 `games.room_id` 外键时 MySQL 分支通过 inspector 查询自动命名外键名。
+- **数据迁移脚本**（`deployment/migrate_sqlite_to_mysql.py`）：
+  - `--dry-run`：正确列出 14 张表与 6,483,955 行计划；
+  - 首次完整迁移：14 张表全部复制成功，其中 `poems=91,002`、`poem_lines=974,405`、`poem_line_keywords=5,314,770`，逐表行数校验一致，写入 `alembic_version=c3d4e5f6a7b8`，用时 96.0 秒；
+  - `--overwrite` 重跑：清空并重新迁移成功（101.4 秒）；
+  - 非空目标库未加 `--overwrite` 时正确拒绝并列出非空表；目标库缺失列/列长度不足时拒绝并提示升级表结构。
+- **运行期联调（真实 MySQL 数据）**：
+  - 后端 `run.py` 默认连接 MySQL 启动，执行 `tests/e2e_two_players.py` 全部通过（exit 0）：双账号注册登录、Socket.IO、建房/加入/开局、真实诗句有效提交与判重、KEYWORD_MISSING 错题、随机令字、放弃、真实 30 秒超时 sweeper、历史/统计/诗词库检索与来源核验、人机对战机器人自动应战、登出 Token 失效；
+  - `tools/run_local.py` 数据库检查返回 `OK`（`poems=91002`）；
+  - `scripts/manage_users.py` 在 MySQL 上删除测试用户并级联清理对局/行动/错题/幂等记录正常，删除后数据恢复迁移基线（users=89、games=80、moves=128、mistakes=16、idempotency_records=180）。
+- **SQLite 兼容回归**：`pytest tests/ -q` 仍为 **151 passed**（每测试独立临时 SQLite 文件，测试通过 `SQLALCHEMY_DATABASE_URI` 覆盖为 SQLite，验证模型与业务逻辑对方言兼容）。
 
 ## 2. 数据管道验证
 
@@ -63,7 +84,7 @@
 
 ### 3.1 双账号端到端脚本（`backend/tests/e2e_two_players.py`）
 
-对运行中的后端（gevent + 真实 SQLite）以两个独立账号执行完整流程，结果 **全部通过**：
+对运行中的后端（gevent + 真实 MySQL 8 数据；2026-12-17 在 MySQL 上重新验证通过）以两个独立账号执行完整流程，结果 **全部通过**：
 
 1. 注册/登录两账号，Socket.IO 连接并收到 `state_sync`；
 2. 创建自定义令字「月」房间 → 另一账号加入（`player_joined` 实时到达）→ 房主开局（`game_started`）；
@@ -138,13 +159,13 @@
 | 20 | 结束后查看完整对战记录 | ✅ | test_game_detail_and_history / 结果页 |
 | 21 | 诗词库可追溯来源 | ✅ | poem_sources 全字段 + 详情接口/页面 + wikisource 抽样 |
 | 22 | 数据采集可重复执行且避免重复导入 | ✅ | 幂等重跑验证（inserted 0 / existing 91559） |
-| 23 | 通过自动化测试 | ✅ | 151 passed + e2e + 浏览器验证（3 个脚本） |
-| 24 | 可在 Linux 部署 | ✅ | deploy/ 模板 + docs/DEPLOYMENT.md（本机以开发模式验证） |
+| 23 | 通过自动化测试 | ✅ | 151 passed + MySQL 迁移/E2E 验证 + e2e + 浏览器验证（3 个脚本） |
+| 24 | 可在 Linux 部署 | ✅ | deploy/ + deployment/ 模板与脚本 + docs/DEPLOYMENT.md（本机以开发模式 + MySQL 验证） |
 
 ## 5. 已知限制与说明
 
 - `PLAYER_DISCONNECTED` 仅保留枚举值，断线判负规则未启用（按任务书"仅在明确启用后使用"）；断线由回合超时兜底，重连自动同步快照。
-- 部署形态为单进程（gunicorn gevent workers=1）；多进程/MySQL 演进路径见 ARCHITECTURE.md §9、DATABASE.md §3。
+- 部署形态为单进程（gunicorn gevent workers=1，因 `user_sids`、分段锁、sweeper 为进程内状态）；数据库已迁移至 MySQL 8，多进程演进（Redis message_queue / 共享状态）路径见 ARCHITECTURE.md §9、DATABASE.md §3。
 - 诗词数据按来源原样入库：`全唐诗`/`唐诗三百首` 为繁体字、`宋词` 等为简体字，不做繁简转换（例如全唐诗《静夜思》为"牀前看月光…舉頭望山月"版本），匹配须与库中原文完全一致。
 - 前端依赖 `axios@1.7.9`：本机 npm 安全防火墙（OpenSSF 恶意包库）拦截了最新版 axios，已固定使用稳定的 1.7.9（功能满足需求）。
 - 随机令字在可玩令字（≥20 句）中均匀抽取，可能抽到高频虚字（如"不"）或较冷门字，属规则容许范围。
@@ -153,4 +174,5 @@
 - 自定义头像文件保存在本地磁盘 `backend/data/avatars/`（单进程/单机部署适用；多实例部署可改为对象存储并统一 `avatar_url` 前缀）。
 - 机器人对局计入个人统计与历史记录；机器人无句可答时会主动认输（RESIGNED），极端情况下人类可能因此获胜。
 - 机器人不享受任何规则特权：选句会排除超出提交长度上限或带念白/校勘标记的候选；极端情况下若仍被校验拒绝会换句重试，重试耗尽则认输。
-- SQLite 事务采用按需写事务策略：读语句自动提交不持锁，事务内首条写语句前执行 `BEGIN IMMEDIATE`；等待对局/房间分段锁前先结束当前会话，避免持事务等待锁。已用并发测试连续多轮重复运行验证稳定（详见 ARCHITECTURE.md §7）。
+- 数据库并发控制：运行期 MySQL InnoDB 事务 + 进程内分段锁 + 条件 UPDATE（CAS）+ 唯一约束/幂等表；等待对局/房间分段锁前先结束当前会话，避免持事务等待锁。SQLite 兼容层（按需写事务 `BEGIN IMMEDIATE`）保留用于自动化测试与临时切换；已用并发测试连续多轮重复运行验证稳定（详见 ARCHITECTURE.md §7）。
+- 离线数据采集/清洗脚本仍以 SQLite 作为暂存库，完成后通过 `deployment/migrate_sqlite_to_mysql.py` 迁入 MySQL（见 DEPLOYMENT.md §4.4）。

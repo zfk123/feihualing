@@ -17,6 +17,29 @@ def _env_bool(name: str, default: bool) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
+DEFAULT_MYSQL_URL = os.environ.get("DEFAULT_MYSQL_URL") or (
+    "mysql+pymysql://feihualing:feihualing@127.0.0.1:3306/feihualing?charset=utf8mb4"
+)
+
+
+def database_uri() -> str:
+    """当前数据库连接串：默认 MySQL；可通过 DATABASE_URL 覆盖（测试/旧库迁移时可临时用 SQLite）。"""
+    return os.environ.get("DATABASE_URL") or DEFAULT_MYSQL_URL
+
+
+def engine_options_for_uri(uri: str) -> dict:
+    """按数据库方言生成 SQLAlchemy 引擎参数（MySQL 连接池保活 / SQLite 多线程连接参数）。"""
+    if uri.startswith("sqlite"):
+        return {"connect_args": {"check_same_thread": False, "timeout": 15}}
+    if uri.startswith("mysql"):
+        return {
+            "pool_pre_ping": True,
+            "pool_recycle": 3600,
+            "connect_args": {"connect_timeout": 10},
+        }
+    return {"pool_pre_ping": True}
+
+
 class Config:
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key-change-me")
     JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "dev-jwt-secret-change-me")
@@ -24,13 +47,9 @@ class Config:
     JWT_TOKEN_LOCATION = ["headers"]
     JWT_ERROR_MESSAGE_KEY = "message"
 
-    SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL") or (
-        "sqlite:///" + (DATA_DIR / "feihualing.db").as_posix()
-    )
+    SQLALCHEMY_DATABASE_URI = database_uri()
     SQLALCHEMY_TRACK_MODIFICATIONS = False
-    SQLALCHEMY_ENGINE_OPTIONS = {
-        "connect_args": {"check_same_thread": False, "timeout": 15},
-    }
+    SQLALCHEMY_ENGINE_OPTIONS = engine_options_for_uri(SQLALCHEMY_DATABASE_URI)
 
     CORS_ORIGINS = os.environ.get("CORS_ORIGINS", "*")
 

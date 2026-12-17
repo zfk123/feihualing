@@ -146,14 +146,19 @@ def choose_bot_line(game: Game, exclude_texts: Optional[set] = None) -> Optional
     for marker in _TAINT_MARKERS:
         clean = clean.filter(~PoemLine.original_text.contains(marker))
 
+    def _random_order():
+        bind = db.session.get_bind()
+        dialect = bind.dialect.name if bind is not None else ""
+        return func.rand() if dialect in ("mysql", "mariadb") else func.random()
+
     row = (
         clean.filter(func.length(PoemLine.match_text).between(4, 30))
-        .order_by(func.random()).first()
+        .order_by(_random_order()).first()
     )
     if row is None:
-        row = clean.order_by(func.random()).first()
+        row = clean.order_by(_random_order()).first()
     if row is None:
-        row = base.order_by(func.random()).first()
+        row = base.order_by(_random_order()).first()
     return row[0] if row else None
 
 

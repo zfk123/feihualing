@@ -31,3 +31,6 @@ frontend/.vite/
 
 #源码压缩包
 *.zip
+
+# 项目报告文档（不纳入版本库）
+docs/项目报告.docx

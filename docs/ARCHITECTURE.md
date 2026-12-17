@@ -14,15 +14,16 @@
                                         │  └─ sweeper (后台超时扫描线程)    │
                                         └───────────────┬──────────────────┘
                                                         │
-                                                ┌───────▼────────┐
-                                                │ SQLite (WAL)   │
-                                                │ 迁移由 Alembic  │
-                                                └────────────────┘
+                                                ┌───────────────┐
+                                                │ MySQL 8       │
+                                                │ InnoDB/utf8mb4│
+                                                │ 迁移由 Alembic │
+                                                └───────────────┘
 ```
 
-- 技术栈：Python 3.11+（本机 3.12）、Flask、Flask-SQLAlchemy、Flask-Migrate、Flask-CORS、Flask-JWT-Extended、Flask-SocketIO（`async_mode='gevent'`）、SQLite（后续可迁移 MySQL）。
+- 技术栈：Python 3.11+（本机 3.12）、Flask、Flask-SQLAlchemy、Flask-Migrate、Flask-CORS、Flask-JWT-Extended、Flask-SocketIO（`async_mode='gevent'`）、MySQL 8 + PyMySQL（自动化测试与离线数据管道暂存使用 SQLite）。
 - 生产部署：`gunicorn -k gevent -w 1`（单 worker，见 §9 与 DEPLOYMENT.md）。
-- 目录：`backend/`（app/{models,routes,services,socket_events,utils,errors}、scripts/、data/、migrations/、tests/、run.py）、`frontend/`、`docs/`、`deploy/`。
+- 目录：`backend/`（app/{models,routes,services,socket_events,utils,errors}、scripts/、data/、migrations/、tests/、run.py）、`frontend/`、`docs/`、`deploy/`、`deployment/`（MySQL 初始化与 SQLite → MySQL 迁移脚本）。
 
 分层职责：
 - `routes`：解析请求、参数校验（格式/类型/长度）、调用 service、统一响应。不含业务规则。
@@ -86,7 +87,7 @@
 - 命中句段的规范化文本（`matched_text`）与已有有效提交相同；**或**
 - 命中句段内任意一条 `poem_line` 已被本局有效提交使用过（封堵"把用过的短句包进长句再提交"的漏洞）。
 
-满足其一即 `DUPLICATE`。判重仅限同一局；跨局、跨用户不限制。`game_moves` 上有部分唯一索引 `(game_id, matched_text) WHERE is_valid=1` 兜底。
+满足其一即 `DUPLICATE`。判重仅限同一局；跨局、跨用户不限制。`game_moves` 上用 `(game_id, valid_text_key)` 唯一索引兜底（有效提交写入 `valid_text_key=matched_text`，无效提交为 `NULL`；MySQL/SQLite 唯一索引均允许多个 `NULL`，等价于原 SQLite 部分唯一索引 `(game_id, matched_text) WHERE is_valid=1`）。
 
 ### 4.5 提交校验顺序（重要）
 
@@ -198,11 +199,10 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 
 ### 7.1 并发
 
-- 全部写操作在数据库事务内完成；SQLite 连接配置：`journal_mode=WAL`、`busy_timeout=15000`、`foreign_keys=ON`、`check_same_thread=False`；pysqlite 连接事件将 `isolation_level` 设为 `None`。事务策略为**按需写事务**（`app/extensions.py`）：
-  - SQLAlchemy 逻辑事务开始时**不**发出 `BEGIN`；读语句在自动提交模式下各自执行，不占任何 SQLite 锁（WAL 下读写互不阻塞，避免纯读请求互锁/阻塞写者）；
-  - 遇到事务内第一条写语句（INSERT/UPDATE/DELETE/REPLACE/DDL 等，由 `before_cursor_execute` 识别且连接当前无事务）时，先执行 `BEGIN IMMEDIATE` 取得写锁再执行语句；SQLAlchemy 的 commit/rollback 负责结束该写事务；
-  - 这样写事务始终从 IMMEDIATE 开始，不会出现“先读后写升级锁”触发 `SQLITE_BUSY_SNAPSHOT` 的问题，读请求也不持有写锁；
+- 全部写操作在数据库事务内完成；运行期默认使用 MySQL 8（InnoDB、utf8mb4/utf8mb4_unicode_ci，PyMySQL 驱动；引擎配置 `pool_pre_ping=True`、`pool_recycle=3600`、`connect_timeout=10`）。并发控制基于 **InnoDB 事务 + 进程内分段锁 + 条件 UPDATE（CAS）**：读写事务由 SQLAlchemy 会话管理，唯一约束/外键与行锁保证原子性；分段锁减少同房间/同对局竞争，正确性最终由条件 UPDATE 的 rowcount 与数据库约束保证。
+  - SQLite 兼容层保留用于自动化测试与临时切换（`DATABASE_URL=sqlite:///...`）：连接配置 `journal_mode=WAL`、`busy_timeout=15000`、`foreign_keys=ON`、`check_same_thread=False`，pysqlite 连接事件将 `isolation_level` 设为 `None`，事务策略为**按需写事务**（`app/extensions.py`，仅对 `sqlite3.Connection` 生效，MySQL 连接上自动跳过）：逻辑事务开始时不发 `BEGIN`，读语句自动提交不占锁，事务内首条写语句前执行 `BEGIN IMMEDIATE`。
   - 锁顺序约定：业务代码在等待对局/房间分段锁之前应先结束当前数据库会话（如 `db.session.remove()`）；sweeper、重连快照、`list_my_games` 的惰性结算与机器人选句均已遵守；所有业务锁均在首次查询前获取。
+  - 机器人随机选句按方言生成随机排序：MySQL 使用 `RAND()`，SQLite 使用 `RANDOM()`。
 - 分段锁 `utils/locking.py`：64 把可重入锁 `threading.RLock`，按 `("room", id)` / `("game", id)` 取模（同一协程内允许嵌套获取，如提交持有对局锁后再进入结算）；gevent 下 monkey patch 后为协程安全锁。锁只用于串行化减少竞争，**正确性保障是事务内的条件 UPDATE（CAS）**：
   - 开局：`rooms.status` CAS + `UNIQUE(room_id, user_id)`。
   - 提交：`UPDATE games SET current_player_id=?, turn_number=turn_number+1, turn_started_at=?, turn_deadline=? WHERE id=? AND status='PLAYING' AND turn_number=? AND current_player_id=?`，rowcount 必须为 1，否则按"已被并发提交/结束"处理：重读游戏状态，已结束返回对应业务结果，否则返回 `NOT_YOUR_TURN`/重试幂等。
@@ -252,12 +252,12 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 
 - 开发：`python run.py`（内部 `socketio.run(app, ...)`，gevent）。
 - 生产（Linux）：`gunicorn -k gevent -w 1 --worker-class gevent -b 127.0.0.1:5000 run:app`，Nginx 反向代理 `/`、`/api`、`/socket.io`（WebSocket Upgrade），systemd 托管，HTTPS 由 Nginx/Let's Encrypt 终止。详见 `deploy/` 与 `docs/DEPLOYMENT.md`。
-- 为什么单 worker：`user_sids`、分段锁、sweeper 均假设单进程；SQLite 亦适合单写者。单进程 gevent 可支撑本项目规模的并发连接。
-- 多进程/MySQL 演进路径（文档级）：引入 Redis 作为 Socket.IO message_queue 与共享状态；sweeper 单实例化（分布式锁）；MySQL 上 `SELECT ... FOR UPDATE` 行锁替代进程锁；CAS 条件 UPDATE 语义两边通用；模型与迁移保持兼容（CheckConstraint、部分唯一索引在 MySQL 中改为函数/触发器或仅服务层保障）。
+- 为什么单 worker：`user_sids`（Socket.IO 连接映射）、分段锁、sweeper 均为进程内状态，假设单进程；数据库已迁移至 MySQL，不再受 SQLite 单写者限制，但多进程仍需共享状态与消息队列改造。单进程 gevent 可支撑本项目规模的并发连接。
+- 多进程演进路径（文档级）：引入 Redis 作为 Socket.IO message_queue 与共享状态（`user_sids`、连接计数、sweeper 分布式锁）；必要时用 MySQL `SELECT ... FOR UPDATE` 行锁替代进程内分段锁；条件 UPDATE CAS 语义在 MySQL/SQLite 通用；唯一约束已在模型与迁移层跨方言兼容（`valid_text_key` 唯一索引、CheckConstraint、utf8mb4 键长）。
 
 ## 10. 数据采集管道概览
 
-详见 `docs/DATA_SOURCES.md` 与 `docs/DATA_QUALITY.md`。流程：下载原始数据（稀疏 clone，保存原样）→ 解析导入（作品 + 来源记录，幂等分批）→ 规范化（不改原文）→ 拆句（保留顺序/标点，生成 match_text）→ 令字索引（全汉字多对多）→ 质量校验（异常打标不删除）→ 导入报告（JSON + Markdown）。脚本位于 `backend/scripts/`，可重复执行。
+详见 `docs/DATA_SOURCES.md` 与 `docs/DATA_QUALITY.md`。流程：下载原始数据（稀疏 clone，保存原样）→ 解析导入（作品 + 来源记录，幂等分批）→ 规范化（不改原文）→ 拆句（保留顺序/标点，生成 match_text）→ 令字索引（全汉字多对多）→ 质量校验（异常打标不删除）→ 导入报告（JSON + Markdown）。脚本位于 `backend/scripts/`，可重复执行。数据管道以 SQLite 作为离线暂存库（临时 `DATABASE_URL=sqlite:///...`），构建完成后通过 `deployment/migrate_sqlite_to_mysql.py` 分批迁入 MySQL 生产库。
 
 ## 11. 前端架构要点
 

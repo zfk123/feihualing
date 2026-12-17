@@ -443,6 +443,7 @@ def _apply_valid_submit(user: User, game: Game, content: str, normalized_input: 
         poem_line_id=match["poem_line_id"], end_line_id=match["end_line_id"],
         line_count=match["line_count"], submitted_text=content,
         normalized_text=normalized_input, matched_text=match["matched_text"],
+        valid_text_key=match["matched_text"],
         turn_number=old_turn, submitted_at=now, is_valid=True,
         error_type=None, request_id=request_id,
     )
@@ -507,6 +508,7 @@ def _apply_invalid_submit(user: User, game: Game, content: str, normalized_input
         line_count=span["line_count"] if span else 0,
         submitted_text=content, normalized_text=normalized_input,
         matched_text=span["matched_text"] if span else None,
+        valid_text_key=None,
         turn_number=game.turn_number, submitted_at=now, is_valid=False,
         error_type=mistake_type, request_id=request_id,
     )

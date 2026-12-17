@@ -1,6 +1,6 @@
 # 数据库设计（DATABASE）
 
-数据库：SQLite（WAL 模式），由 Flask-Migrate（Alembic）管理结构变更；目标可迁移 MySQL。
+数据库：MySQL 8.0+（InnoDB，utf8mb4 / utf8mb4_unicode_ci，PyMySQL 驱动），默认连接串 `mysql+pymysql://feihualing:feihualing@127.0.0.1:3306/feihualing?charset=utf8mb4`，由 Flask-Migrate（Alembic）管理结构变更。自动化测试与离线诗词数据管道暂存使用临时/本地 SQLite（通过 `DATABASE_URL` 切换，SQLite 兼容钩子保留）。
 所有时间字段存 UTC；所有业务键 NOT NULL；主键均为 INTEGER 自增且非空。
 
 ## 1. 关系总览
@@ -77,7 +77,7 @@ erDiagram
 | line_index | INTEGER NOT NULL | 在原文中的顺序，从 0 起 |
 | original_text | TEXT NOT NULL | 拆句原文（含句末标点） |
 | normalized_text | TEXT NOT NULL | 标点/空白规范化文本 |
-| match_text | VARCHAR(80) NOT NULL | 仅汉字，匹配用 |
+| match_text | VARCHAR(255) NOT NULL | 仅汉字，匹配用（原 VARCHAR(80)，迁移 `c3d4e5f6a7b8` 放宽以兼容历史长句数据） |
 
 - 唯一：`uq_poem_lines_poem_index (poem_id, line_index)`。
 - 索引：`match_text`（精确/前缀匹配核心索引）。
@@ -194,6 +194,7 @@ erDiagram
 | submitted_text | TEXT NOT NULL | 玩家原始输入 |
 | normalized_text | TEXT NOT NULL | 规范化输入 |
 | matched_text | VARCHAR(255) NULL | 命中句段的规范化文本（仅汉字） |
+| valid_text_key | VARCHAR(255) NULL | 有效提交为 `matched_text`，无效提交为 `NULL`；用于跨方言唯一索引判重（迁移 `b2c3d4e5f6a7` 新增并回填） |
 | turn_number | INTEGER NOT NULL | 提交时回合号 |
 | submitted_at | DATETIME NOT NULL | 服务器接收时间 |
 | is_valid | BOOLEAN NOT NULL DEFAULT 0 | 有效提交 1 / 无效 0 |
@@ -201,7 +202,7 @@ erDiagram
 | request_id | VARCHAR(64) NOT NULL | 客户端请求 ID |
 
 - 唯一：`uq_game_moves_game_request (game_id, request_id)`。
-- 部分唯一：`uq_game_moves_valid_text (game_id, matched_text) WHERE is_valid = 1`（判重兜底，SQLite 部分索引）。
+- 唯一：`uq_game_moves_valid_text (game_id, valid_text_key)`（判重兜底；MySQL 与 SQLite 唯一索引均允许多个 NULL，因此仅对有效提交生效，等价于原 SQLite 部分索引 `(game_id, matched_text) WHERE is_valid = 1`）。
 - 索引：`game_id`、`player_id`。
 - 无效提交（导致判负的三类）也会写入本表（`is_valid=0` + `error_type`），保证"完整对战记录"包含致负一手。
 
@@ -262,9 +263,10 @@ erDiagram
 
 ## 3. 设计要点与约束
 
-- **单次结算**：`games` 的条件 UPDATE（`WHERE id=? AND status='PLAYING' AND turn_number=?` 或 `status='PLAYING'`）依赖事务与写锁（写事务在首条写语句前以 SQLite `BEGIN IMMEDIATE` 开启，读语句不占锁）；`turn_number` 变化用于提交 CAS。结算成功（rowcount=1）的同一事务内删除该房间的 `game_players` 与 `game_rooms` 记录。
+- **单次结算**：`games` 的条件 UPDATE（`WHERE id=? AND status='PLAYING' AND turn_number=?` 或 `status='PLAYING'`）依赖 InnoDB 事务与行锁/条件更新；`turn_number` 变化用于提交 CAS。结算成功（rowcount=1）的同一事务内删除该房间的 `game_players` 与 `game_rooms` 记录。SQLite 测试/回退模式下写事务在首条写语句前以 `BEGIN IMMEDIATE` 开启（读语句不占锁），语义一致。
 - **CheckConstraint**：`game_rooms.timeout_seconds` 与 `games.timeout_seconds` 均在数据库层限制 30~120，业务层再校验一次。
 - **删除策略**：用户、对局、系统导入诗词均不做级联删除；`poem_lines`/`poem_line_keywords` 随诗作级联；用户投稿作品允许创建者删除（历史引用置空）。错题硬删除。房间按生命周期清理：对局结束/等待房间无剩余成员时删除房间与其成员记录（历史对局通过 `games.room_name` 快照展示房间名）。
-- **迁移原则**：每次模型变更通过 Flask-Migrate 生成迁移脚本；迁移不得删除已有用户/对局/诗词数据（只增不改不删）；初始迁移一次建全全部表。例外：迁移 `c8a1f0d2e3b4` 按产品需求为 `games` 增加 `room_name` 快照（并回填）、移除 `games.room_id` 外键并清理历史遗留的 `CLOSED`/`FINISHED` 房间记录；SQLite 无法在事务内切换 `PRAGMA foreign_keys`，故 `migrations/env.py` 为迁移使用独立连接（不开启外键强制）。迁移 `e5b7c9d1a2f3` 为 `poems` 增加 `created_by_id` 列与索引（用户投稿管理，轻量 ADD COLUMN 不重建 9 万行作品表）。迁移 `a1b2c3d4e5f6` 为 `users` 增加 `avatar_filename` 列（自定义头像，NULL 使用默认头像）；头像文件存放于 `backend/data/avatars/`（已加入 `.gitignore`），文件名 `u{user_id}_{随机串}.{png|jpg|webp|gif}`，替换或恢复默认时删除旧文件。
-- **MySQL 迁移注意**：DATETIME 统一 UTC 存储；部分唯一索引在 MySQL 用唯一索引 + 服务层判定替代；SQLite 写事务的 `BEGIN IMMEDIATE` 替换为 InnoDB 事务 + `SELECT ... FOR UPDATE`；文本列字符集 `utf8mb4`。模型字段类型均为通用类型（Integer/String/Text/DateTime/Boolean），无 SQLite 专有类型。
+- **迁移原则**：每次模型变更通过 Flask-Migrate 生成迁移脚本；迁移不得删除已有用户/对局/诗词数据（只增不改不删）；初始迁移一次建全全部表。例外：迁移 `c8a1f0d2e3b4` 按产品需求为 `games` 增加 `room_name` 快照（并回填）、移除 `games.room_id` 外键并清理历史遗留的 `CLOSED`/`FINISHED` 房间记录；SQLite 无法在事务内切换 `PRAGMA foreign_keys`，故 `migrations/env.py` 为迁移使用独立连接（不开启外键强制）；MySQL 分支通过 inspector 查询自动命名外键后再删除。迁移 `e5b7c9d1a2f3` 为 `poems` 增加 `created_by_id` 列与索引（用户投稿管理，轻量 ADD COLUMN 不重建 9 万行作品表）。迁移 `a1b2c3d4e5f6` 为 `users` 增加 `avatar_filename` 列（自定义头像，NULL 使用默认头像）；头像文件存放于 `backend/data/avatars/`（已加入 `.gitignore`），文件名 `u{user_id}_{随机串}.{png|jpg|webp|gif}`，替换或恢复默认时删除旧文件。迁移 `b2c3d4e5f6a7` 新增 `game_moves.valid_text_key` 并回填（`is_valid=1` 时等于 `matched_text`），将原 SQLite 部分唯一索引 `uq_game_moves_valid_text` 替换为 `(game_id, valid_text_key)` 唯一索引。迁移 `c3d4e5f6a7b8` 将 `poem_lines.match_text` 放宽为 `VARCHAR(255)`（历史数据最长 123 字符；仅 MySQL 执行 ALTER，SQLite 不限制 VARCHAR 长度）。
+- **MySQL 实现与兼容**：DATETIME 统一存 UTC（naive UTC，应用层 `utcnow`）；库/表/连接字符集 `utf8mb4`（MySQL 8 默认排序规则 `utf8mb4_0900_ai_ci` 下建库显式使用 `utf8mb4_unicode_ci`）；原 SQLite 部分唯一索引改为 `valid_text_key` 普通列 + 唯一索引（多 NULL 允许）；机器人随机选句按方言使用 `RAND()`（MySQL）/`RANDOM()`（SQLite）；SQLAlchemy 引擎按方言配置（MySQL：`pool_pre_ping`、`pool_recycle=3600`、`connect_timeout=10`；SQLite：`check_same_thread=False`、`timeout=15`）；`app/extensions.py` 的 SQLite 按需写事务钩子仅对 `sqlite3.Connection` 生效，在 MySQL 连接上自动跳过；模型字段类型均为通用类型（Integer/String/Text/DateTime/Boolean）。
+- **SQLite → MySQL 数据迁移**：`deployment/init_mysql.sql` 创建数据库与账号授权；`deployment/migrate_sqlite_to_mysql.py` 按最新模型在 MySQL 建表（等价 Alembic head）、按外键顺序分批复制全部 14 张表（保留主键 ID、自动补齐旧库缺失列并回填 `valid_text_key`）、逐表核对行数并写入 `alembic_version`；支持 `--dry-run` 预览与 `--overwrite` 清空重导，详见 `deployment/README.md`。完整数据约 648 万行（本机实测约 96 秒）。
 - **统计口径**：总对局数 = 已结束对局（win+loss）；胜率 = wins / (wins+losses)（无对局为 0）；累计有效提交 = `game_moves.is_valid=1` 计数；错题数 = `mistakes` 计数。

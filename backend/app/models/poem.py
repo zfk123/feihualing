@@ -48,7 +48,7 @@ class PoemLine(db.Model):
     line_index = Column(Integer, nullable=False)
     original_text = Column(Text, nullable=False)
     normalized_text = Column(Text, nullable=False)
-    match_text = Column(String(80), nullable=False)
+    match_text = Column(String(255), nullable=False)
 
     poem = relationship("Poem", back_populates="lines")
 

@@ -6,7 +6,7 @@
 不按预设答案匹配、不要求上下文接龙；系统以真实诗词库精确校验，依据回合时限、提交结果与主动放弃判定胜负，
 并自动记录错题、对局历史与个人统计。
 
-- 后端：Python 3.11+ / Flask / Flask-SQLAlchemy / Flask-Migrate / Flask-JWT-Extended / Flask-SocketIO（gevent）/ SQLite
+- 后端：Python 3.11+ / Flask / Flask-SQLAlchemy / Flask-Migrate / Flask-JWT-Extended / Flask-SocketIO（gevent）/ MySQL 8（PyMySQL；测试可使用 SQLite）
 - 前端：Vue 3 / Vite / Vue Router / Pinia / Element Plus / Axios / Socket.IO Client
 - 数据：chinese-poetry 公开数据集（全唐诗 + 宋词 + 诗经/楚辞/五代/元曲/纳兰等），共 91,002 部作品、974,405 条诗句、6191 个可玩令字；来源可追溯，全部默认标记未核验（UNVERIFIED），并提供维基文库低频抽样核验
 
@@ -26,6 +26,7 @@ feihualing/
 ├── frontend/                # Vue 3 前端（13 个页面）
 ├── tools/                   # 本地启动监督脚本 run_local.py（被 start.bat 调用）
 ├── deploy/                  # gunicorn / systemd / Nginx / 生产 env 模板
+├── deployment/              # MySQL 初始化 SQL 与 SQLite → MySQL 迁移脚本
 ├── docs/                    # ARCHITECTURE / DATABASE / API / DATA_SOURCES / DATA_QUALITY / DEPLOYMENT / TEST_REPORT
 ├── start.bat                # Windows 一键启动本地前后端（关闭窗口即停止全部服务）
 ├── readme.txt               # 项目开发任务书
@@ -36,8 +37,9 @@ feihualing/
 
 ### 0) Windows 一键启动（推荐）
 
-双击或在终端运行根目录的 `start.bat`：脚本会检查环境、初始化数据库（首次）、同时启动后端（:5000）与前端（:5173）并打印访问地址。
+双击或在终端运行根目录的 `start.bat`：脚本会检查 MySQL 连接、初始化表结构（首次）、同时启动后端（:5000）与前端（:5173）并打印访问地址。
 **关闭该控制台窗口（或按 Ctrl+C）时，前端与后端全部服务自动停止**（Windows Job Object 保证子进程随启动器一并终止）。
+使用前需本机已启动 MySQL 8 并执行过 `deployment/init_mysql.sql`（或已配置 `backend/.env` 的 `DATABASE_URL`）。
 同一浏览器可打开两个标签页分别注册登录两个账号对战（登录态按标签页隔离，sessionStorage）。
 
 ### 1) 后端
@@ -47,28 +49,44 @@ cd backend
 python -m venv .venv
 # Windows: .venv\Scripts\pip ...  |  Linux/macOS: .venv/bin/pip ...
 .venv/Scripts/pip install -r requirements.txt
-cp .env.example .env                      # 可选；默认配置即可本地运行
+cp .env.example .env                      # 可按需修改 DATABASE_URL；默认连接本地 MySQL
 
-# 初始化数据库（初始迁移已包含全部表）
+# 初始化 MySQL：建库授权（首次，按需修改 deployment/init_mysql.sql 中的密码）
+mysql -u root -p < ../deployment/init_mysql.sql
+# 建表（Alembic 迁移已兼容 MySQL）
 .venv/Scripts/python -m flask --app run db upgrade
 
-# 导入诗词数据（首次需要下载约 40MB 原始数据；全流程约 2~5 分钟）
-.venv/Scripts/python scripts/download_poetry.py
-.venv/Scripts/python scripts/import_poetry.py
-.venv/Scripts/python scripts/normalize_poems.py
-.venv/Scripts/python scripts/split_poem_lines.py
-.venv/Scripts/python scripts/build_keyword_index.py
-.venv/Scripts/python scripts/validate_poetry.py
-.venv/Scripts/python scripts/generate_import_report.py
-# 可选：维基文库低频抽样核验（少量抽样，遵守站点限流）
-.venv/Scripts/python scripts/verify_with_wikisource.py --limit 8
+# 将已有 SQLite 数据迁入 MySQL（全量约 1.5 分钟；详见 deployment/README.md）
+.venv/Scripts/python ../deployment/migrate_sqlite_to_mysql.py --dry-run
+.venv/Scripts/python ../deployment/migrate_sqlite_to_mysql.py
 
 # 启动后端（gevent + Socket.IO + 后台超时扫描）
 .venv/Scripts/python run.py               # http://127.0.0.1:5000
 ```
 
-> 数据脚本幂等可重复执行；`data/raw/` 保留原始文件不改动。
-> 若直接复用本仓库已生成的 `backend/data/feihualing.db` 可跳过导入步骤。
+> **从原始数据构建诗词库（没有旧 SQLite 数据时）**：数据采集/导入脚本以 SQLite 作为离线暂存库，
+> 先临时设置 `DATABASE_URL` 指向 `backend/data/feihualing.db` 完成建表与脚本导入，再运行迁移脚本写入 MySQL：
+>
+> ```powershell
+> # PowerShell（路径按实际调整）
+> $env:DATABASE_URL = "sqlite:///D:/feihualing/backend/data/feihualing.db"
+> .venv/Scripts/python -m flask --app run db upgrade
+> .venv/Scripts/python scripts/download_poetry.py
+> .venv/Scripts/python scripts/import_poetry.py
+> .venv/Scripts/python scripts/normalize_poems.py
+> .venv/Scripts/python scripts/split_poem_lines.py
+> .venv/Scripts/python scripts/build_keyword_index.py
+> .venv/Scripts/python scripts/validate_poetry.py
+> .venv/Scripts/python scripts/generate_import_report.py
+> # 可选：维基文库低频抽样核验（少量抽样，遵守站点限流）
+> .venv/Scripts/python scripts/verify_with_wikisource.py --limit 8
+> Remove-Item Env:DATABASE_URL
+> .venv/Scripts/python ../deployment/migrate_sqlite_to_mysql.py --overwrite
+> ```
+>
+> 数据脚本幂等可重复执行；`data/raw/` 保留原始文件不改动。Linux 下用
+> `export DATABASE_URL="sqlite:////opt/feihualing/backend/data/feihualing.db"`（绝对路径 4 个斜杠），
+> 导入完成后 `unset DATABASE_URL` 再执行迁移脚本。
 
 ### 2) 前端
 
@@ -144,13 +162,14 @@ cd backend
 ## 文档索引
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 系统架构、请求处理顺序、匹配与判重算法、状态机、并发控制、Socket 事件矩阵
-- [docs/DATABASE.md](docs/DATABASE.md) — 数据库表结构、索引、ER 关系、迁移原则、MySQL 演进
+- [docs/DATABASE.md](docs/DATABASE.md) — MySQL 数据库表结构、索引、ER 关系、迁移原则与兼容性说明
 - [docs/API.md](docs/API.md) — 全部 REST 接口、统一响应、错误码表、WebSocket 事件
 - [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) — 数据来源、许可与合规、采集工作流、脚本说明
 - [docs/DATA_QUALITY.md](docs/DATA_QUALITY.md) — 数据特征（繁简混存等）、清洗规则、异常统计、核验记录
-- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Linux 生产部署（Gunicorn+gevent、Nginx+WebSocket、HTTPS、systemd、日志、备份恢复）
-- [docs/TEST_REPORT.md](docs/TEST_REPORT.md) — 自动化测试、并发测试、联调与浏览器验证结果、验收对照
+- [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Linux 生产部署（MySQL、Gunicorn+gevent、Nginx+WebSocket、HTTPS、systemd、日志、备份恢复）
+- [docs/TEST_REPORT.md](docs/TEST_REPORT.md) — 自动化测试、并发测试、MySQL 迁移验证、联调与浏览器验证结果、验收对照
 - `deploy/` — `gunicorn.conf.py`、`feihualing.service`、`nginx.conf`、`.env.production.example`
+- `deployment/` — MySQL 初始化 SQL、SQLite → MySQL 迁移脚本与使用说明（`deployment/README.md`）
 
 ## 数据与来源说明
 
@@ -162,6 +181,6 @@ cd backend
 
 ## 已知限制
 
-- 部署为单进程（gunicorn gevent workers=1，适配 SQLite 单写者与进程内连接/锁）；多进程与 MySQL/Redis 演进方案见 ARCHITECTURE.md §9。
+- 部署为单进程（gunicorn gevent workers=1，适配进程内 Socket.IO 连接映射、分段锁与 sweeper）；数据库已迁移至 MySQL，多进程演进（Redis message_queue / 共享状态）方案见 ARCHITECTURE.md §9。
 - 断线判负（PLAYER_DISCONNECTED）未启用：断线由回合超时兜底，重连自动同步对局快照。
 - `axios` 固定为 1.7.9（本机 npm 安全策略拦截了更新的版本）。

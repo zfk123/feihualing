@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text,
+    Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -61,6 +61,9 @@ class GameMove(db.Model):
     submitted_text = Column(Text, nullable=False)
     normalized_text = Column(Text, nullable=False)
     matched_text = Column(String(255), nullable=True)
+    # 有效提交的判重键（is_valid=1 时等于 matched_text，否则为 NULL）：
+    # 用普通唯一索引 (game_id, valid_text_key) 兼容 MySQL 与 SQLite（MySQL 无部分唯一索引；唯一索引允许多个 NULL）。
+    valid_text_key = Column(String(255), nullable=True)
     turn_number = Column(Integer, nullable=False)
     submitted_at = Column(DateTime, nullable=False, default=utcnow)
     is_valid = Column(Boolean, nullable=False, default=False)
@@ -73,10 +76,7 @@ class GameMove(db.Model):
 
     __table_args__ = (
         UniqueConstraint("game_id", "request_id", name="uq_game_moves_game_request"),
-        Index(
-            "uq_game_moves_valid_text", "game_id", "matched_text",
-            unique=True, sqlite_where=text("is_valid = 1"),
-        ),
+        Index("uq_game_moves_valid_text", "game_id", "valid_text_key", unique=True),
         Index("ix_game_moves_game_id", "game_id"),
         Index("ix_game_moves_player_id", "player_id"),
     )

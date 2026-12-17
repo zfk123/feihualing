@@ -6,10 +6,10 @@
   父进程退出（窗口关闭/异常）时操作系统自动终止全部子进程。
 """
 import ctypes
+import json
 import os
 import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import time
@@ -134,33 +134,98 @@ def find_backend_python() -> Path:
     return None
 
 
-def ensure_database() -> bool:
-    db_path = BACKEND / "data" / "feihualing.db"
-    if not db_path.exists():
-        log("首次运行：正在初始化数据库结构（flask db upgrade）...")
+_DB_CHECK_SCRIPT = r"""
+import json
+from sqlalchemy import create_engine, inspect, text
+from app.config import database_uri
+
+uri = database_uri()
+options = {"pool_pre_ping": True}
+if uri.startswith("mysql"):
+    options["connect_args"] = {"connect_timeout": 5}
+try:
+    engine = create_engine(uri, **options)
+    with engine.connect() as conn:
+        tables = set(inspect(conn).get_table_names())
+        if "poems" not in tables:
+            print(json.dumps({"status": "NO_SCHEMA"}))
+        else:
+            count = conn.execute(text("SELECT COUNT(*) FROM poems")).scalar()
+            print(json.dumps({"status": "OK", "poems": int(count)}))
+    engine.dispose()
+except Exception as exc:  # noqa: BLE001
+    message = str(exc)
+    if "Unknown database" in message or "(1049," in message:
+        kind = "NO_DATABASE"
+    else:
+        kind = "CONNECT_FAILED"
+    print(json.dumps({"status": kind, "error": message.splitlines()[0][:300]}))
+"""
+
+
+def check_database(backend_python: Path) -> tuple[str, object]:
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    result = subprocess.run(
+        [str(backend_python), "-c", _DB_CHECK_SCRIPT],
+        cwd=str(BACKEND),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    for line in reversed(result.stdout.splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if payload.get("status") == "OK":
+            return "OK", payload.get("poems", 0)
+        if payload.get("status") == "NO_SCHEMA":
+            return "NO_SCHEMA", None
+        return payload.get("status", "ERROR"), payload.get("error", "")
+    detail = (result.stderr or result.stdout or "").strip().splitlines()
+    return "ERROR", detail[-1] if detail else "数据库检查脚本执行失败"
+
+
+def ensure_database(backend_python: Path) -> bool:
+    status, detail = check_database(backend_python)
+    if status == "NO_SCHEMA":
+        log("首次运行：正在初始化数据库表结构（flask db upgrade）...")
         env = os.environ.copy()
         env["SWEEPER_ENABLED"] = "0"
         env.setdefault("PYTHONUTF8", "1")
         result = subprocess.run(
-            [sys.executable, "-m", "flask", "--app", "run", "db", "upgrade"],
+            [str(backend_python), "-m", "flask", "--app", "run", "db", "upgrade"],
             cwd=str(BACKEND), env=env,
         )
         if result.returncode != 0:
             log("[错误] 数据库初始化失败，请查看上方输出")
             return False
-    try:
-        conn = sqlite3.connect(str(db_path))
-        poems = conn.execute("SELECT COUNT(*) FROM poems").fetchone()[0]
-        conn.close()
-        if poems == 0:
-            log("[提示] 诗词库为空，游戏可登录但无法对局；请先执行数据导入脚本：")
-            log("       backend\\.venv\\Scripts\\python scripts\\download_poetry.py")
-            log("       backend\\.venv\\Scripts\\python scripts\\import_poetry.py")
-            log("       backend\\.venv\\Scripts\\python scripts\\normalize_poems.py")
-            log("       backend\\.venv\\Scripts\\python scripts\\split_poem_lines.py")
-            log("       backend\\.venv\\Scripts\\python scripts\\build_keyword_index.py")
-    except sqlite3.Error:
-        pass
+        status, detail = check_database(backend_python)
+    if status == "NO_DATABASE":
+        log("[错误] MySQL 数据库不存在，请先执行初始化脚本建库授权：")
+        log("       mysql -u root -p < deployment/init_mysql.sql")
+        log("       并确认 backend\\.env 中 DATABASE_URL 的库名与账号一致")
+        return False
+    if status == "CONNECT_FAILED":
+        log("[错误] 无法连接数据库：" + str(detail or "未知错误"))
+        log("       请确认 MySQL 服务已启动（Windows 服务 MySQL84 / Linux mysql.service）")
+        log("       检查 backend\\.env 中 DATABASE_URL 的主机、端口、账号与密码")
+        log("       若已有 SQLite 数据，可执行 deployment\\migrate_sqlite_to_mysql.bat 迁入")
+        return False
+    if status != "OK":
+        log("[错误] 数据库检查失败：" + str(detail or "未知错误"))
+        return False
+    poems = int(detail or 0)
+    if poems == 0:
+        log("[提示] 诗词库为空，游戏可登录但无法对局；可迁移旧 SQLite 数据到 MySQL：")
+        log("       deployment\\migrate_sqlite_to_mysql.bat")
+        log("       或按 docs/DEPLOYMENT.md §4.4 构建诗词数据后执行迁移脚本")
     return True
 
 
@@ -204,7 +269,7 @@ def main() -> int:
         log("[错误] 未找到 node，可执行文件不在 PATH 中")
         return 1
 
-    if not ensure_database():
+    if not ensure_database(backend_python):
         return 1
 
     job = WinJob()

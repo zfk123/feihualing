@@ -30,11 +30,22 @@ def upgrade():
     )
 
     # 去掉 games.room_id → game_rooms 外键（改为普通标识列）
-    with op.batch_alter_table(
-        "games",
-        naming_convention={"fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s"},
-    ) as batch_op:
-        batch_op.drop_constraint("fk_games_room_id_game_rooms", type_="foreignkey")
+    bind = op.get_bind()
+    if bind.dialect.name == "mysql":
+        # MySQL 未命名外键使用驱动自动命名，需先查询实际约束名
+        fk_name = None
+        for fk in sa.inspect(bind).get_foreign_keys("games"):
+            if fk.get("referred_table") == "game_rooms" and "room_id" in (fk.get("constrained_columns") or []):
+                fk_name = fk.get("name")
+                break
+        if fk_name:
+            op.drop_constraint(fk_name, "games", type_="foreignkey")
+    else:
+        with op.batch_alter_table(
+            "games",
+            naming_convention={"fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s"},
+        ) as batch_op:
+            batch_op.drop_constraint("fk_games_room_id_game_rooms", type_="foreignkey")
 
     # 清理历史遗留的已结束/已关闭房间：大厅不再展示，也不再留存数据库
     op.execute(

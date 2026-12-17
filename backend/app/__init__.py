@@ -3,7 +3,7 @@ import os
 
 from flask import Flask
 
-from app.config import Config
+from app.config import Config, engine_options_for_uri
 from app.errors.handlers import register_error_handlers
 from app.extensions import cors, db, jwt, migrate, socketio
 from app.jwt_callbacks import register_jwt_callbacks
@@ -16,6 +16,11 @@ def create_app(config_object=None, config_overrides=None) -> Flask:
         application.config.from_object(config_object)
     if config_overrides:
         application.config.update(config_overrides)
+    # 数据库连接参数按最终 URI 方言生成（测试/迁移可覆盖为 SQLite，默认 MySQL）
+    if not (config_overrides and "SQLALCHEMY_ENGINE_OPTIONS" in config_overrides):
+        application.config["SQLALCHEMY_ENGINE_OPTIONS"] = engine_options_for_uri(
+            application.config["SQLALCHEMY_DATABASE_URI"]
+        )
 
     application.json.ensure_ascii = False
     application.json.sort_keys = False

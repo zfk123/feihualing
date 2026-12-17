@@ -1,6 +1,8 @@
 [Unit]
 Description=Feihualing Poetry Battle Game (Flask + Flask-SocketIO, gevent)
-After=network.target
+After=network.target mysql.service
+# 若 MySQL 部署在外部主机，可删除下面的 Wants 行
+Wants=mysql.service
 
 [Service]
 Type=simple

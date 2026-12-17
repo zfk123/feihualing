@@ -3,8 +3,9 @@
 #   gunicorn -c ../deploy/gunicorn.conf.py run:app
 #
 # 注意：必须使用 gevent worker（Flask-SocketIO 的异步模式 SOCKETIO_ASYNC_MODE=gevent），
-# 且 workers 保持 1（user_sids、分段锁、sweeper 均为单进程假设，SQLite 亦为单写者）。
-# 多进程时需要 Redis message_queue 等改造，详见 docs/DEPLOYMENT.md / docs/ARCHITECTURE.md §9。
+# 且 workers 保持 1（user_sids、分段锁、sweeper 均为进程内状态，依赖单进程假设；
+# 数据库已迁移至 MySQL，但应用层状态共享仍需 Redis message_queue 等改造后才能多进程）。
+# 详见 docs/DEPLOYMENT.md / docs/ARCHITECTURE.md §9。
 
 import os
 

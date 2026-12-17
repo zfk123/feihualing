@@ -230,7 +230,12 @@ def sqlite_path_from_app(app) -> str:
     uri = app.config["SQLALCHEMY_DATABASE_URI"]
     prefix = "sqlite:///"
     if not uri.startswith(prefix):
-        raise RuntimeError("数据脚本当前仅支持 SQLite 数据库: " + uri)
+        raise RuntimeError(
+            "数据采集/导入脚本仅在 SQLite 暂存库上运行，完成后请执行 "
+            "deployment/migrate_sqlite_to_mysql.py 迁入 MySQL。\n"
+            "请临时设置 DATABASE_URL=sqlite:///绝对路径/feihualing.db 后再运行脚本；"
+            "当前数据库连接：" + uri.split("@")[-1]
+        )
     return uri[len(prefix):]
 
 
