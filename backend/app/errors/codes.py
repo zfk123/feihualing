@@ -46,3 +46,5 @@ class Err:
     # 诗词
     POEM_NOT_FOUND = ErrorDef(5001, 404, "作品不存在")
     KEYWORD_NOT_FOUND = ErrorDef(5002, 404, "令字不存在")
+    POEM_DUPLICATE = ErrorDef(5003, 409, "诗词库中已存在相同作品（标题、作者、正文一致）")
+    POEM_NOT_OWNED = ErrorDef(5004, 403, "只能管理自己添加的诗词")

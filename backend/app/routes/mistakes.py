@@ -32,6 +32,14 @@ def mistake_detail(mistake_id):
     return ok(mistake_service.get_mistake(user, mistake_id))
 
 
+@mistakes_bp.delete("/mistakes")
+@jwt_required()
+def clear_mistakes():
+    user = get_current_user()
+    deleted = mistake_service.clear_mistakes(user)
+    return ok({"deleted": deleted})
+
+
 @mistakes_bp.delete("/mistakes/<int:mistake_id>")
 @jwt_required()
 def delete_mistake(mistake_id):

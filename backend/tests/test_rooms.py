@@ -33,7 +33,7 @@ def test_create_room_success(env):
     assert room["player_count"] == 1
     assert room["max_players"] == 2
     assert room["host"]["username"] == "alice"
-    assert room["players"] == [{"id": env["players"]["host"]["id"], "username": "alice", "is_host": True, "is_bot": False}]
+    assert room["players"] == [{"id": env["players"]["host"]["id"], "username": "alice", "avatar_url": None, "is_host": True, "is_bot": False}]
 
 
 def test_create_room_requires_auth(env):

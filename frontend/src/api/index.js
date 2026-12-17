@@ -30,11 +30,14 @@ export const mistakeApi = {
   list: (params) => http.get('/mistakes', { params }),
   detail: (id) => http.get(`/mistakes/${id}`),
   remove: (id) => http.delete(`/mistakes/${id}`),
+  clear: () => http.delete('/mistakes'),
 }
 
 export const userApi = {
   profile: () => http.get('/users/profile'),
   statistics: () => http.get('/users/statistics'),
+  uploadAvatar: (formData) => http.post('/users/avatar', formData),
+  resetAvatar: () => http.delete('/users/avatar'),
 }
 
 export const poemApi = {
@@ -42,4 +45,8 @@ export const poemApi = {
   keywords: (params) => http.get('/poems/keywords', { params }),
   keywordLines: (character, params) => http.get(`/poems/keyword/${encodeURIComponent(character)}`, { params }),
   detail: (id) => http.get(`/poems/${id}`),
+  mine: (params) => http.get('/poems/mine', { params }),
+  create: (payload) => http.post('/poems', payload),
+  update: (id, payload) => http.put(`/poems/${id}`, payload),
+  remove: (id) => http.delete(`/poems/${id}`),
 }

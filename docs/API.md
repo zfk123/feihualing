@@ -43,25 +43,27 @@
 | 4001 | MISTAKE_NOT_FOUND | 404 | 错题不存在（或非本人） |
 | 5001 | POEM_NOT_FOUND | 404 | 作品不存在 |
 | 5002 | KEYWORD_NOT_FOUND | 404 | 令字/字符不在索引中 |
+| 5003 | POEM_DUPLICATE | 409 | 诗词库中已存在相同作品（标题、作者、正文一致） |
+| 5004 | POEM_NOT_OWNED | 403 | 只能管理自己添加的诗词 |
 
 ## 3. 认证 API
 
 ### POST /api/auth/register
 请求：`{ "username": "飞花玩家", "password": "abc12345", "confirm_password": "abc12345" }`
 - 用户名：去首尾空格后 2~30 字符，仅中文/英文/数字/下划线，唯一；密码：8~64 位且含字母和数字；两次一致。
-响应 `data`：`{ "user": { "id": 1, "username": "飞花玩家", "created_at": "..." } }`
+响应 `data`：`{ "user": { "id": 1, "username": "飞花玩家", "avatar_url": null, "created_at": "...", "updated_at": "..." } }`
 错误：1000 / 1101。
 
 ### POST /api/auth/login
 请求：`{ "username": "...", "password": "..." }`
-响应 `data`：`{ "token": "<JWT>", "user": { "id": 1, "username": "..." } }`
+响应 `data`：`{ "token": "<JWT>", "user": { "id": 1, "username": "...", "avatar_url": null } }`
 错误：1000 / 1102 / 1103。
 
 ### POST /api/auth/logout（需登录）
 吊销当前 Token（jti 入 revoked_tokens）。响应 `data: null`。
 
 ### GET /api/auth/me（需登录）
-响应 `data`：`{ "id": 1, "username": "...", "created_at": "...", "updated_at": "..." }`
+响应 `data`：`{ "id": 1, "username": "...", "avatar_url": "/api/users/avatars/..." | null, "created_at": "...", "updated_at": "..." }`
 
 ### POST /api/auth/change-password（需登录）
 请求：`{ "old_password": "...", "new_password": "...", "confirm_password": "..." }`
@@ -74,10 +76,10 @@
 ```json
 {
   "id": 1, "room_name": "明月几时有", "status": "WAITING",
-  "host": { "id": 1, "username": "userA", "is_bot": false },
+  "host": { "id": 1, "username": "userA", "avatar_url": null, "is_bot": false },
   "keyword_mode": "RANDOM", "custom_keyword": null,
   "timeout_seconds": 60,
-  "players": [{ "id": 1, "username": "userA", "is_host": true, "is_bot": false }],
+  "players": [{ "id": 1, "username": "userA", "avatar_url": null, "is_host": true, "is_bot": false }],
   "player_count": 1, "max_players": 2,
   "created_at": "...", "updated_at": "..."
 }
@@ -97,7 +99,7 @@
 ```json
 {
   "id": 1, "room_name": "明月几时有",
-  "host": { "id": 1, "username": "userA" },
+  "host": { "id": 1, "username": "userA", "avatar_url": null },
   "player_count": 1, "max_players": 2, "status": "WAITING",
   "keyword_mode": "RANDOM", "timeout_seconds": 60,
   "can_join": true, "created_at": "..."
@@ -178,7 +180,7 @@
   "winner_id": 1, "loser_id": 2, "end_reason": "TIMEOUT",
   "timeout_seconds": 60, "started_at": "...", "finished_at": "...", "created_at": "..." }
 ```
-`my_result`：`WIN` / `LOSE` / `null`（进行中）；`opponent` 含 `is_bot` 标识（人机对局为机器人）。
+`my_result`：`WIN` / `LOSE` / `null`（进行中）；`opponent` 与对局 `player1/player2`、`moves[].player` 均含 `avatar_url` 与 `is_bot` 标识（人机对局为机器人）。
 
 ### GET /api/games/{game_id}
 仅参与者（否则 3002；不存在 3001）。响应 `data`：对局对象。
@@ -235,10 +237,24 @@
 ### DELETE /api/mistakes/{mistake_id}
 仅本人；硬删除。响应 `data: null`。
 
+### DELETE /api/mistakes（清空错题本）
+清空当前登录用户的全部错题记录（不影响其他用户；重复调用幂等）。响应 `data`：`{ "deleted": 3 }`。未登录 401。
+
 ## 7. 个人中心 API
 
 ### GET /api/users/profile
-响应：`{ "id": 1, "username": "...", "created_at": "...", "is_active": true }`
+响应：`{ "id": 1, "username": "...", "avatar_url": "/api/users/avatars/..." | null, "is_active": true, "created_at": "...", "updated_at": "..." }`
+`avatar_url` 为 null 时前端按用户名自动生成默认头像（用户名首字 + 稳定配色）。
+
+### POST /api/users/avatar（上传自定义头像，需登录）
+`multipart/form-data`，文件字段名 `avatar`（兼容 `file`）。支持 PNG / JPG / WebP / GIF（按文件头识别），大小上限默认 2MB（`AVATAR_MAX_BYTES` 可配）。
+保存为随机文件名至 `AVATAR_UPLOAD_DIR`（默认 `backend/data/avatars/`），替换时删除旧头像文件；响应 `data`：个人资料对象（含新的 `avatar_url`）。校验失败返回 400/1000。
+
+### DELETE /api/users/avatar（恢复自动生成的默认头像，需登录）
+删除自定义头像文件并清空 `avatar_url`（幂等）；响应 `data`：个人资料对象（`avatar_url: null`）。
+
+### GET /api/users/avatars/{filename}（公开读取头像文件）
+无需登录，供 `<img>` 直接加载；文件不存在返回 404。头像地址同时出现在房间成员/房主、大厅列表、对局玩家、行动记录、历史对手等用户公开信息中（`avatar_url` 字段）。
 
 ### GET /api/users/statistics
 ```json
@@ -251,7 +267,7 @@
 
 ### GET /api/poems/search?q=&title=&author=&dynasty=&content=&keyword=&page=1&page_size=10
 - `q`：综合模糊（题名/作者/正文）；`title`/`author`/`content`：包含匹配；`dynasty`：精确；`keyword`：单字，返回含该字诗句的作品。
-- 列表项：`{ "id", "title", "author", "dynasty", "genre", "content", "line_count", "verification_status" }`
+- 列表项：`{ "id", "title", "author", "dynasty", "genre", "content", "line_count", "verification_status", "created_by": {"id","username"} | null, "can_manage": false }`（`can_manage` 仅对本人添加的作品为 true）
 
 ### GET /api/poems/keywords?search=&playable_only=true&page=1&page_size=50
 - 默认仅可玩令字（`is_playable=1`）；`playable_only=false` 可查全部字符。
@@ -266,6 +282,7 @@
 { "id": 50, "title": "...", "author": "...", "dynasty": "...", "genre": "...",
   "content": "...", "normalized_content": "...", "source": "...",
   "quality_flag": "OK", "quality_note": null,
+  "created_by": { "id": 3, "username": "alice" }, "can_manage": true,
   "lines": [ { "id": 100, "line_index": 0, "original_text": "...", "normalized_text": "...", "match_text": "..." } ],
   "sources": [ { "source_name": "chinese-poetry", "source_url": "...", "source_type": "github_dataset",
                  "source_version": "b8594f8...", "source_revision": null,
@@ -275,11 +292,33 @@
   "verification_status": "UNVERIFIED",
   "created_at": "..." }
 ```
-错误：5001。
+系统导入作品的 `created_by` 为 null、`can_manage` 为 false。错误：5001。
+
+### GET /api/poems/mine?page=1&page_size=10
+当前登录用户自己添加的诗词列表（按创建时间倒序、id 倒序），列表项同搜索接口并附带 `created_at`、`source`。未登录 401。
+
+### POST /api/poems（添加诗词到题库）
+请求（字段按 poems 表用户可编辑字段设计）：
+```json
+{ "title": "静夜思", "author": "李白", "dynasty": "唐", "genre": "诗",
+  "source": "原创投稿（选填，默认「用户投稿」）", "content": "床前明月光，疑是地上霜。\n举头望明月，低头思故乡。" }
+```
+- `title` 必填 1~255；`author` 选填（留空记为「佚名」，≤120）；`dynasty` 必填 ≤30；`genre` 必填 ≤30；`source` 选填 ≤255；`content` 必填 ≤5000 字符，须可拆分为至少 1 句且每句汉字 ≤80（每句以句读标点断句）。
+- 服务端自动生成 `normalized_content`、`content_hash`、拆分诗句 `poem_lines`、令字关联 `poem_line_keywords`、`poem_sources`（用户投稿，UNVERIFIED）并同步 `keywords.line_count/is_playable`；添加后立即进入诗词库、可用于普通对局匹配与机器人选句。相同 `(title, author, content_hash)` 已存在 → 409/5003。
+- 响应 `data`：作品详情（同 GET /api/poems/{poem_id}）。错误：1000 / 5003。
+
+### PUT /api/poems/{poem_id}（修改自己添加的诗词）
+- 仅创建者可修改（否则 403/5004；系统导入作品不可修改；不存在 404/5001）。
+- 请求字段同 POST（可只传需修改的字段，未传字段沿用原值）。修改正文时重建诗句与关键词索引（旧的 `game_moves`/`mistakes` 引用自动置空，历史提交文本仍保留）；重复作品 → 409/5003。
+- 响应 `data`：更新后的作品详情。
+
+### DELETE /api/poems/{poem_id}（删除自己添加的诗词）
+- 仅创建者可删除（否则 403/5004；不存在 404/5001）。
+- 删除作品、诗句、来源、令字关联并回退 `keywords.line_count/is_playable`；历史对局行动与错题本中对诗句行的外键引用置空（历史记录仍可查看原始提交文本）。响应 `data: null`。
 
 ## 9. 数据管理
 
-不提供任何数据管理 REST 接口；导入、校验、报告均通过 `backend/scripts/` 命令行脚本完成（见 DATA_SOURCES.md / DATA_QUALITY.md）。
+系统题库的导入、校验、报告通过 `backend/scripts/` 命令行脚本完成（见 DATA_SOURCES.md / DATA_QUALITY.md）；用户个人投稿通过上述 `/api/poems` 接口管理（每个用户只能修改/删除自己添加的作品）。
 
 ## 10. WebSocket 事件（Socket.IO）
 

@@ -20,6 +20,8 @@ class Poem(db.Model):
     content_hash = Column(String(64), nullable=False)
     quality_flag = Column(String(16), nullable=False, default=QualityFlag.OK.value)
     quality_note = Column(Text, nullable=True)
+    # 用户投稿作品的创建者；导入的系统作品为 NULL。无数据库外键（与 SQLite 轻量迁移保持一致）。
+    created_by_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, nullable=False, default=utcnow)
 
     lines = relationship(
@@ -34,6 +36,7 @@ class Poem(db.Model):
         Index("ix_poems_author", "author"),
         Index("ix_poems_dynasty", "dynasty"),
         Index("ix_poems_content_hash", "content_hash"),
+        Index("ix_poems_created_by_id", "created_by_id"),
     )
 
 

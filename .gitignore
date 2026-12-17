@@ -12,6 +12,7 @@ backend/.env
 # 数据库与运行时产物
 backend/data/*.db
 backend/data/*.db-*
+backend/data/avatars/
 *.sqlite
 *.sqlite3
 
@@ -27,3 +28,6 @@ frontend/.vite/
 # 日志与临时文件
 *.log
 .DS_Store
+
+#源码压缩包
+*.zip

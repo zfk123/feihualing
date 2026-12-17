@@ -21,7 +21,7 @@ from app.models import (
     Game, GameMove, GameRoom, GamePlayer, IdempotencyRecord, Mistake, Poem, PoemLine, User,
 )
 from app.models.enums import EndReason, GameStatus, MistakeErrorType, RoomStatus
-from app.services import poem_service, socket_notify
+from app.services import poem_service, socket_notify, user_service
 from app.utils.clock import to_iso, to_ms, utcnow
 from app.utils.locking import game_lock
 from app.utils.text_norm import normalize_input
@@ -63,6 +63,7 @@ def _user_brief(user_id: int) -> Optional[dict]:
     if user is None:
         return None
     return {"id": user.id, "username": user.username,
+            "avatar_url": user_service.avatar_url_for(user),
             "is_bot": bool(getattr(user, "is_bot", False))}
 
 

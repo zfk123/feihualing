@@ -211,3 +211,52 @@ def test_timeout_and_resign_do_not_create_mistakes(env, clock):
     g2 = start_new_game(client, env["players"], room_name="放弃不记错题")
     resign(client, g2["first"]["token"], g2["game_id"], "resign-no-mistake")
     assert db.session.query(Mistake).count() == 0
+
+
+def _bob_loses(env, content):
+    client = env["client"]
+    bob = env["players"]["guest"]
+    g = start_new_game(client, env["players"], custom_keyword="月", room_name="bob过错局")
+    if g["first"]["id"] != bob["id"]:
+        body = submit(client, g["first"]["token"], g["game_id"], "举头望明月").get_json()
+        assert body["data"]["valid"] is True
+    body = submit(client, bob["token"], g["game_id"], content).get_json()
+    assert body["code"] == 0 and body["data"]["valid"] is False, body
+    return g, body
+
+
+def test_clear_all_mistakes_only_own(env):
+    client, clock = env["client"], env["clock"]
+    alice, bob = env["players"]["host"], env["players"]["guest"]
+    _alice_loses(env, "海上生明月")
+    clock.advance(1)
+    _alice_loses(env, "春眠不觉晓")
+    clock.advance(1)
+    _bob_loses(env, "根本不存在的诗句")
+    assert db.session.query(Mistake).filter_by(user_id=alice["id"]).count() == 2
+    assert db.session.query(Mistake).filter_by(user_id=bob["id"]).count() == 1
+
+    # 未登录不可清空
+    resp = client.delete("/api/mistakes")
+    assert resp.status_code == 401 and resp.get_json()["code"] == 1001
+
+    # alice 清空全部错题：返回删除条数，仅影响本人
+    resp = client.delete("/api/mistakes", headers=auth(alice["token"]))
+    body = resp.get_json()
+    assert resp.status_code == 200 and body["code"] == 0
+    assert body["data"] == {"deleted": 2}
+    db.session.expire_all()
+    assert db.session.query(Mistake).filter_by(user_id=alice["id"]).count() == 0
+    assert db.session.query(Mistake).filter_by(user_id=bob["id"]).count() == 1
+    assert client.get("/api/mistakes", headers=auth(alice["token"])).get_json()["data"]["total"] == 0
+    stats = client.get("/api/users/statistics", headers=auth(alice["token"])).get_json()["data"]
+    assert stats["mistake_count"] == 0
+
+    # 重复清空幂等（deleted=0）
+    resp = client.delete("/api/mistakes", headers=auth(alice["token"]))
+    assert resp.get_json()["data"] == {"deleted": 0}
+    # bob 的记录仍可查询与按 id 访问
+    bob_list = client.get("/api/mistakes", headers=auth(bob["token"])).get_json()["data"]
+    assert bob_list["total"] == 1
+    bob_mistake_id = bob_list["items"][0]["id"]
+    assert client.get(f"/api/mistakes/{bob_mistake_id}", headers=auth(bob["token"])).status_code == 200

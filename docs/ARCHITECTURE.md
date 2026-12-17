@@ -134,6 +134,26 @@
 - 机器人落子后若轮到人类则不再调度；人类超时/放弃/游戏结束时机器人任务自动空转退出（状态复核兜底）。
 - 与事务的配合：机器人在选句（读事务）结束后先 `db.session.remove()` 释放会话，再进入 `submit_poem`/`resign_game`（可能等待对局锁），避免“持事务等待锁”。
 
+### 4.9 用户投稿诗词与题库索引维护
+
+- 入口：主页「添加诗词」卡片 → 前端 `/poems/mine`（我的诗词页）。表单按 `poems` 表用户可编辑字段设计：诗词标题（title）、作者（author）、朝代（dynasty）、文体（genre）、来源/出处（source）、诗词正文（content）；`normalized_content`、`content_hash`、拆分诗句、令字索引、来源记录、质量标记由服务端生成。页面提供拆分诗句实时预览与逐句长度提示。
+- 权限：`poems.created_by_id` 记录投稿者（系统导入作品为 NULL）。`GET /api/poems/mine` 仅列出本人作品；`PUT/DELETE /api/poems/{id}` 仅创建者可用，其他用户与系统作品返回 403/5004，不存在返回 404/5001。
+- 索引维护（`poem_service.create_poem / update_poem / delete_poem`，由 `poem_catalog_lock` 串行化）：
+  1. 正文按句读标点拆分为 `poem_lines`（每句汉字 ≤80），并校验唯一键 `(title, author, content_hash)`，重复返回 409/5003；
+  2. 对每个新增诗句，按去重汉字写入 `poem_line_keywords`，`keywords.line_count` 累加、`is_playable = line_count >= KEYWORD_PLAYABLE_MIN_LINES`（新字自动创建 Keyword 行），因此新增诗词立即可被诗词库检索、普通对局匹配、机器人选句以及自定义令字校验使用；
+  3. 修改正文时移除旧诗句/索引并重建，回退旧字计数后累加新字计数；删除时同样回退计数（计数归零保留 Keyword 行并置 is_playable=false），并删除 `poem_sources`；
+  4. 修改/删除前将 `game_moves.poem_line_id/end_line_id` 与 `mistakes.poem_line_id` 中指向被移除诗句的引用置空（这些外键本就可空），历史对局的提交文本与错题原始输入仍完整保留；
+  5. 自动写入一条 `poem_sources`（source_name=用户投稿、source_type=user_submitted、verification_status=UNVERIFIED、verification_note 记录投稿者与自述来源）。
+- 前端：我的诗词页支持添加、编辑（回填表单）、删除（二次确认）、分页列表；诗词库检索结果对用户投稿显示「我的投稿 / 用户投稿」标记，详情显示投稿者、来源与核验信息；主页、导航与诗词库均有入口。
+
+### 4.10 用户头像与个人资料
+
+- 默认头像：不落库，前端 `UserAvatar` 组件按用户名首字 + 稳定哈希配色自动生成，保证同一用户在各页面配色一致；未上传自定义头像或恢复默认后即采用该默认头像。
+- 自定义头像：`users.avatar_filename` 保存文件名（NULL 为默认）；`POST /api/users/avatar` 接收 `multipart/form-data`（`avatar`/`file`），按文件头校验 PNG/JPG/WebP/GIF，大小上限默认 2MB（`AVATAR_MAX_BYTES`），以 `u{user_id}_{uuid}.{ext}` 保存至 `AVATAR_UPLOAD_DIR`（默认 `backend/data/avatars/`，已忽略提交）；替换头像或 `DELETE /api/users/avatar` 恢复默认时删除旧文件（清理失败不影响主流程，旧文件名不再被引用）。
+- 读取：`GET /api/users/avatars/{filename}` 公开返回图片（文件名白名单校验防目录穿越，`Cache-Control` 长效缓存，文件名每次上传唯一）；所有用户公开信息（认证响应/个人资料/房间成员与房主/大厅/对局玩家/行动记录/历史对手）统一包含 `avatar_url`。
+- 错题本清空：`DELETE /api/mistakes` 仅删除当前登录用户全部错题并返回 `{"deleted": n}`，不影响其他用户；前端在错题本页提供「清空错题本」二次确认。
+- 提示文案：全部前端页面统一精简为短句，移除重复/冗余引导（如超时说明、侧栏推广、重复状态说明），统一按钮与错误反馈用词。
+
 ## 5. 状态机
 
 ### 房间 `game_rooms.status`
@@ -240,6 +260,11 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 详见 `docs/DATA_SOURCES.md` 与 `docs/DATA_QUALITY.md`。流程：下载原始数据（稀疏 clone，保存原样）→ 解析导入（作品 + 来源记录，幂等分批）→ 规范化（不改原文）→ 拆句（保留顺序/标点，生成 match_text）→ 令字索引（全汉字多对多）→ 质量校验（异常打标不删除）→ 导入报告（JSON + Markdown）。脚本位于 `backend/scripts/`，可重复执行。
 
 ## 11. 前端架构要点
+
+### 11.0 界面设计规范（UI/UX Pro Max 技能）
+
+- 已安装 Claude Code 插件市场的 UI/UX Pro Max 技能（`ui-ux-pro-max@ui-ux-pro-max-skill`，MIT，Snyk 等评为 UI/UX 类第一），并用其检索本项目适用的设计建议：E-Ink / Paper 宣纸质感风格、中文衬线（Noto Serif SC + 无衬线正文）字体搭配、以及表单/空状态/加载反馈/触控目标/可见焦点/减少动态效果等 UX 准则。
+- 设计落地：`frontend/src/assets/styles/main.css` 定义统一设计令牌（宣纸底/墨色/朱砂/鎏金语义色、间距/圆角/阴影、Element Plus 主题变量映射）、宣纸纹理背景、粘性墨色导航、可见 `:focus-visible` 焦点环、移动端响应式布局（导航横向滚动、表单/表格自适应）与 `prefers-reduced-motion` 降级；全部页面（登录、注册、首页、大厅、创建房间、房间等待、对战、结果、错题本、游戏记录、个人中心、诗词库、我的诗词）统一换用 SVG 图标（不再使用 emoji 作为图标）、更清晰的层级与空状态引导，保留原有业务交互与可访问性文案。
 
 - `stores/auth.js`：token 持久化 **sessionStorage**（按标签页隔离，同一浏览器不同标签页可同时登录两个账号互不覆盖；此前使用 localStorage 时第二个标签页登录会覆盖第一个标签页的 Token，导致房主点击「开始游戏」以错误身份请求而 403 无反应）；axios 拦截器自动带 `Authorization: Bearer`；401 清登录态并跳转登录页。
 - `utils/socket.js`：单例 socket，`auth.token` 连接；断线自动重连（Socket.IO 内建），`connect` 事件后重新 `join_room`；事件监听统一注册/注销。

@@ -13,7 +13,7 @@ from app.errors.exceptions import APIError
 from app.extensions import db
 from app.models import Game, GamePlayer, GameRoom, User
 from app.models.enums import GameStatus, KeywordMode, RoomStatus
-from app.services import game_service, poem_service, socket_notify
+from app.services import game_service, poem_service, socket_notify, user_service
 from app.utils.clock import to_iso, utcnow
 from app.utils.locking import room_lock
 from app.utils.validators import (
@@ -33,6 +33,7 @@ def serialize_room(room: GameRoom) -> dict:
         {
             "id": gp.user.id,
             "username": gp.user.username,
+            "avatar_url": user_service.avatar_url_for(gp.user),
             "is_host": gp.user_id == room.host_id,
             "is_bot": bool(getattr(gp.user, "is_bot", False)),
         }
@@ -43,6 +44,7 @@ def serialize_room(room: GameRoom) -> dict:
         "room_name": room.room_name,
         "status": room.status,
         "host": {"id": room.host.id, "username": room.host.username,
+                 "avatar_url": user_service.avatar_url_for(room.host),
                  "is_bot": bool(getattr(room.host, "is_bot", False))},
         "keyword_mode": room.keyword_mode,
         "custom_keyword": room.custom_keyword if room.keyword_mode == KeywordMode.CUSTOM.value else None,
@@ -124,7 +126,8 @@ def list_rooms(user: User, page: int, page_size: int):
         items.append({
             "id": room.id,
             "room_name": room.room_name,
-            "host": {"id": host.id, "username": host.username} if host else None,
+            "host": ({"id": host.id, "username": host.username,
+                      "avatar_url": user_service.avatar_url_for(host)} if host else None),
             "player_count": 1,
             "max_players": 2,
             "status": room.status,

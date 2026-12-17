@@ -74,3 +74,14 @@ def delete_mistake(user: User, mistake_id: int) -> None:
         raise APIError(Err.MISTAKE_NOT_FOUND)
     db.session.delete(mistake)
     db.session.commit()
+
+
+def clear_mistakes(user: User) -> int:
+    """清空当前用户的全部错题记录，返回删除条数（不影响其他用户）。"""
+    deleted = (
+        db.session.query(Mistake)
+        .filter(Mistake.user_id == user.id)
+        .delete(synchronize_session=False)
+    )
+    db.session.commit()
+    return int(deleted or 0)

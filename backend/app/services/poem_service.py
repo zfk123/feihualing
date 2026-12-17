@@ -1,15 +1,28 @@
-"""诗词服务：搜索、令字查询、作品详情、精确匹配（含连续句段）与规范化支撑。"""
+"""诗词服务：搜索、令字查询、作品详情、精确匹配（含连续句段）、用户投稿管理与规范化支撑。"""
+import hashlib
 import secrets
 from typing import Dict, List, Optional, Set, Tuple
 
-from sqlalchemy import func, or_, select
+from flask import current_app
+from sqlalchemy import func, or_, select, update
 
 from app.errors.codes import Err
 from app.errors.exceptions import APIError
 from app.extensions import db
-from app.models import Keyword, Poem, PoemLine, PoemLineKeyword, PoemSource
-from app.utils.clock import to_iso
-from app.utils.text_norm import is_hanzi
+from app.models import (
+    GameMove,
+    Keyword,
+    Mistake,
+    Poem,
+    PoemLine,
+    PoemLineKeyword,
+    PoemSource,
+    User,
+)
+from app.models.enums import QualityFlag, VerificationStatus
+from app.utils.clock import to_iso, utcnow
+from app.utils.locking import poem_catalog_lock
+from app.utils.text_norm import is_hanzi, normalize_text, split_poem_content
 
 
 def _escape_like(term: str) -> str:
@@ -110,8 +123,35 @@ def _verification_status_map(poem_ids: List[int]) -> Dict[int, str]:
     return result
 
 
+def _owner_map(poems: List[Poem]) -> Dict[int, dict]:
+    owner_ids = {p.created_by_id for p in poems if p.created_by_id}
+    if not owner_ids:
+        return {}
+    return {
+        u.id: {"id": u.id, "username": u.username}
+        for u in db.session.query(User).filter(User.id.in_(owner_ids)).all()
+    }
+
+
+def _serialize_poem_brief(poem: Poem, line_count: int, verification_status: str,
+                          owners: Dict[int, dict], viewer_id: Optional[int] = None,
+                          include_created_at: bool = False) -> dict:
+    item = {
+        "id": poem.id, "title": poem.title, "author": poem.author, "dynasty": poem.dynasty,
+        "genre": poem.genre, "content": poem.content,
+        "line_count": int(line_count),
+        "verification_status": verification_status,
+        "created_by": owners.get(poem.created_by_id) if poem.created_by_id else None,
+        "can_manage": bool(viewer_id is not None and poem.created_by_id == viewer_id),
+    }
+    if include_created_at:
+        item["created_at"] = to_iso(poem.created_at)
+        item["source"] = poem.source
+    return item
+
+
 def search_poems(q=None, title=None, author=None, dynasty=None, content=None, keyword=None,
-                 page: int = 1, page_size: int = 10):
+                 page: int = 1, page_size: int = 10, current_user_id: Optional[int] = None):
     query = db.session.query(Poem)
     if q:
         like = _like(q)
@@ -147,13 +187,12 @@ def search_poems(q=None, title=None, author=None, dynasty=None, content=None, ke
             .filter(PoemLine.poem_id.in_(ids)).group_by(PoemLine.poem_id).all()
         )
     status_map = _verification_status_map(ids)
+    owners = _owner_map(poems)
     items = [
-        {
-            "id": p.id, "title": p.title, "author": p.author, "dynasty": p.dynasty,
-            "genre": p.genre, "content": p.content,
-            "line_count": int(line_counts.get(p.id, 0)),
-            "verification_status": status_map.get(p.id, "UNVERIFIED"),
-        }
+        _serialize_poem_brief(
+            p, line_counts.get(p.id, 0), status_map.get(p.id, "UNVERIFIED"),
+            owners, viewer_id=current_user_id,
+        )
         for p in poems
     ]
     return items, total
@@ -175,7 +214,7 @@ def serialize_source(source: PoemSource) -> dict:
     }
 
 
-def get_poem_detail(poem_id: int) -> dict:
+def get_poem_detail(poem_id: int, current_user: Optional[User] = None) -> dict:
     poem = db.session.get(Poem, poem_id)
     if poem is None:
         raise APIError(Err.POEM_NOT_FOUND)
@@ -187,6 +226,7 @@ def get_poem_detail(poem_id: int) -> dict:
         db.session.query(PoemSource).filter_by(poem_id=poem_id)
         .order_by(PoemSource.id).all()
     )
+    owners = _owner_map([poem])
     detail = {
         "id": poem.id,
         "title": poem.title,
@@ -198,6 +238,8 @@ def get_poem_detail(poem_id: int) -> dict:
         "source": poem.source,
         "quality_flag": poem.quality_flag,
         "quality_note": poem.quality_note,
+        "created_by": owners.get(poem.created_by_id) if poem.created_by_id else None,
+        "can_manage": bool(current_user is not None and poem.created_by_id == current_user.id),
         "created_at": to_iso(poem.created_at),
         "lines": [
             {
@@ -212,6 +254,294 @@ def get_poem_detail(poem_id: int) -> dict:
         "verification_status": _verification_status_map([poem.id]).get(poem.id, "UNVERIFIED"),
     }
     return detail
+
+
+# ---------- 用户投稿与管理 ----------
+
+_MAX_TITLE_LEN = 255
+_MAX_AUTHOR_LEN = 120
+_MAX_DYNASTY_LEN = 30
+_MAX_GENRE_LEN = 30
+_MAX_SOURCE_LEN = 255
+_MAX_CONTENT_LEN = 5000
+_MAX_LINE_HANZI = 80
+_MAX_LINES = 500
+_DEFAULT_AUTHOR = "佚名"
+_DEFAULT_SOURCE = "用户投稿"
+
+
+def _clean_single_line(value, label: str, *, max_len: int, required: bool = True,
+                       default: str = "") -> str:
+    if value is None:
+        if required:
+            raise APIError(Err.VALIDATION_ERROR, f"请输入{label}")
+        return default
+    if not isinstance(value, str):
+        raise APIError(Err.VALIDATION_ERROR, f"{label}格式不正确")
+    text = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if "\n" in text:
+        raise APIError(Err.VALIDATION_ERROR, f"{label}不能包含换行")
+    text = " ".join(text.split())
+    if not text:
+        if required:
+            raise APIError(Err.VALIDATION_ERROR, f"请输入{label}")
+        return default
+    if len(text) > max_len:
+        raise APIError(Err.VALIDATION_ERROR, f"{label}长度不能超过 {max_len} 个字符")
+    return text
+
+
+def _validate_poem_data(data: dict) -> Tuple[dict, List[Dict[str, str]]]:
+    if not isinstance(data, dict):
+        raise APIError(Err.VALIDATION_ERROR, "请求数据格式不正确")
+    title = _clean_single_line(data.get("title"), "诗词标题", max_len=_MAX_TITLE_LEN)
+    author = _clean_single_line(
+        data.get("author"), "作者", max_len=_MAX_AUTHOR_LEN, required=False, default=_DEFAULT_AUTHOR)
+    dynasty = _clean_single_line(data.get("dynasty"), "朝代", max_len=_MAX_DYNASTY_LEN)
+    genre = _clean_single_line(data.get("genre"), "文体", max_len=_MAX_GENRE_LEN)
+    source = _clean_single_line(
+        data.get("source"), "来源", max_len=_MAX_SOURCE_LEN, required=False, default=_DEFAULT_SOURCE)
+    raw_content = data.get("content")
+    if not isinstance(raw_content, str) or not raw_content.strip():
+        raise APIError(Err.VALIDATION_ERROR, "请输入诗词正文")
+    content = raw_content.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(content) > _MAX_CONTENT_LEN:
+        raise APIError(Err.VALIDATION_ERROR, f"诗词正文长度不能超过 {_MAX_CONTENT_LEN} 个字符")
+    segments = split_poem_content(content)
+    if not segments:
+        raise APIError(Err.VALIDATION_ERROR, "正文中未找到有效诗句，请包含汉字并以标点断句")
+    if len(segments) > _MAX_LINES:
+        raise APIError(Err.VALIDATION_ERROR, f"正文最多包含 {_MAX_LINES} 句")
+    for seg in segments:
+        if len(seg["match_text"]) > _MAX_LINE_HANZI:
+            preview = seg["match_text"][:10]
+            raise APIError(
+                Err.VALIDATION_ERROR,
+                f"单句「{preview}…」超过 {_MAX_LINE_HANZI} 个汉字，请用标点断句后再提交",
+            )
+    fields = {
+        "title": title, "author": author, "dynasty": dynasty, "genre": genre,
+        "source": source, "content": content,
+    }
+    return fields, segments
+
+
+def _content_hash(content: str) -> str:
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _ensure_poem_unique(title: str, author: str, content_hash: str,
+                        exclude_id: Optional[int] = None) -> None:
+    query = db.session.query(Poem.id).filter_by(
+        title=title, author=author, content_hash=content_hash)
+    if exclude_id is not None:
+        query = query.filter(Poem.id != exclude_id)
+    if query.first() is not None:
+        raise APIError(Err.POEM_DUPLICATE)
+
+
+def _playable_min_lines() -> int:
+    return int(current_app.config.get("KEYWORD_PLAYABLE_MIN_LINES", 20))
+
+
+def _ensure_keywords(chars) -> Dict[str, Keyword]:
+    chars = list(chars)
+    if not chars:
+        return {}
+    existing = {
+        kw.character: kw
+        for kw in db.session.query(Keyword).filter(Keyword.character.in_(chars)).all()
+    }
+    for ch in chars:
+        if ch not in existing:
+            kw = Keyword(character=ch, line_count=0, is_playable=False)
+            db.session.add(kw)
+            existing[ch] = kw
+    db.session.flush()
+    return existing
+
+
+def _add_poem_lines(poem_id: int, segments: List[Dict[str, str]]) -> None:
+    """写入诗句、建立令字索引并更新关键词出现次数与可玩标识。"""
+    char_counts: Dict[str, int] = {}
+    lines: List[PoemLine] = []
+    for idx, seg in enumerate(segments):
+        line = PoemLine(
+            poem_id=poem_id, line_index=idx,
+            original_text=seg["original_text"],
+            normalized_text=seg["normalized_text"],
+            match_text=seg["match_text"],
+        )
+        db.session.add(line)
+        lines.append(line)
+        for ch in set(seg["match_text"]):
+            char_counts[ch] = char_counts.get(ch, 0) + 1
+    db.session.flush()
+
+    keywords = _ensure_keywords(char_counts.keys())
+    threshold = _playable_min_lines()
+    for line in lines:
+        for ch in set(line.match_text):
+            db.session.add(PoemLineKeyword(poem_line_id=line.id, keyword_id=keywords[ch].id))
+    for ch, cnt in char_counts.items():
+        kw = keywords[ch]
+        kw.line_count = (kw.line_count or 0) + cnt
+        kw.is_playable = kw.line_count >= threshold
+
+
+def _detach_line_references(line_ids: List[int]) -> None:
+    """删除/重建诗句前解除历史对局行动与错题本对诗句行的引用（外键可空）。"""
+    if not line_ids:
+        return
+    db.session.execute(
+        update(GameMove).where(GameMove.poem_line_id.in_(line_ids)).values(poem_line_id=None))
+    db.session.execute(
+        update(GameMove).where(GameMove.end_line_id.in_(line_ids)).values(end_line_id=None))
+    db.session.execute(
+        update(Mistake).where(Mistake.poem_line_id.in_(line_ids)).values(poem_line_id=None))
+
+
+def _remove_poem_lines(poem_id: int) -> None:
+    """移除作品的全部诗句与索引，并回退关键词出现次数/可玩标识。"""
+    lines = db.session.query(PoemLine).filter_by(poem_id=poem_id).all()
+    if not lines:
+        return
+    line_ids = [line.id for line in lines]
+    char_counts: Dict[str, int] = {}
+    for line in lines:
+        for ch in set(line.match_text):
+            char_counts[ch] = char_counts.get(ch, 0) + 1
+
+    _detach_line_references(line_ids)
+    db.session.query(PoemLineKeyword).filter(
+        PoemLineKeyword.poem_line_id.in_(line_ids)
+    ).delete(synchronize_session=False)
+    db.session.query(PoemLine).filter(PoemLine.id.in_(line_ids)).delete(synchronize_session=False)
+    for line in lines:
+        db.session.expunge(line)
+    db.session.flush()
+
+    if char_counts:
+        keywords = {
+            kw.character: kw
+            for kw in db.session.query(Keyword).filter(
+                Keyword.character.in_(list(char_counts))).all()
+        }
+        threshold = _playable_min_lines()
+        for ch, cnt in char_counts.items():
+            kw = keywords.get(ch)
+            if kw is None:
+                continue
+            kw.line_count = max(0, (kw.line_count or 0) - cnt)
+            kw.is_playable = kw.line_count >= threshold
+    db.session.flush()
+
+
+def _get_owned_poem(user: User, poem_id: int) -> Poem:
+    poem = db.session.get(Poem, poem_id)
+    if poem is None:
+        raise APIError(Err.POEM_NOT_FOUND)
+    if poem.created_by_id is None or poem.created_by_id != user.id:
+        raise APIError(Err.POEM_NOT_OWNED)
+    return poem
+
+
+def create_poem(user: User, data: dict) -> dict:
+    with poem_catalog_lock():
+        fields, segments = _validate_poem_data(data)
+        content = fields["content"]
+        content_hash = _content_hash(content)
+        _ensure_poem_unique(fields["title"], fields["author"], content_hash)
+        now = utcnow()
+        poem = Poem(
+            title=fields["title"], author=fields["author"], dynasty=fields["dynasty"],
+            genre=fields["genre"], content=content,
+            normalized_content=normalize_text(content, keep_newlines=True),
+            source=fields["source"], content_hash=content_hash,
+            quality_flag=QualityFlag.OK.value, quality_note=None,
+            created_by_id=user.id, created_at=now,
+        )
+        db.session.add(poem)
+        db.session.flush()
+        note = f"由用户「{user.username}」添加"
+        if fields["source"] != _DEFAULT_SOURCE:
+            note += f"；自述来源：{fields['source']}"
+        db.session.add(PoemSource(
+            poem_id=poem.id, source_name="用户投稿", source_url="",
+            source_type="user_submitted", license=None, base_edition=None,
+            verification_status=VerificationStatus.UNVERIFIED.value,
+            verification_note=note, fetched_at=now,
+        ))
+        _add_poem_lines(poem.id, segments)
+        db.session.commit()
+        return get_poem_detail(poem.id, current_user=user)
+
+
+def update_poem(user: User, poem_id: int, data: dict) -> dict:
+    with poem_catalog_lock():
+        poem = _get_owned_poem(user, poem_id)
+        merged = {
+            "title": data.get("title") if data.get("title") is not None else poem.title,
+            "author": data.get("author") if data.get("author") is not None else poem.author,
+            "dynasty": data.get("dynasty") if data.get("dynasty") is not None else poem.dynasty,
+            "genre": data.get("genre") if data.get("genre") is not None else poem.genre,
+            "source": data.get("source") if data.get("source") is not None else poem.source,
+            "content": data.get("content") if data.get("content") is not None else poem.content,
+        }
+        fields, segments = _validate_poem_data(merged)
+        content_hash = _content_hash(fields["content"])
+        _ensure_poem_unique(fields["title"], fields["author"], content_hash, exclude_id=poem.id)
+        content_changed = fields["content"] != poem.content
+        poem.title = fields["title"]
+        poem.author = fields["author"]
+        poem.dynasty = fields["dynasty"]
+        poem.genre = fields["genre"]
+        poem.source = fields["source"]
+        poem.content = fields["content"]
+        poem.normalized_content = normalize_text(fields["content"], keep_newlines=True)
+        poem.content_hash = content_hash
+        if content_changed:
+            _remove_poem_lines(poem.id)
+            _add_poem_lines(poem.id, segments)
+            db.session.expire(poem, ["lines"])
+        db.session.commit()
+        return get_poem_detail(poem.id, current_user=user)
+
+
+def delete_poem(user: User, poem_id: int) -> None:
+    with poem_catalog_lock():
+        poem = _get_owned_poem(user, poem_id)
+        _remove_poem_lines(poem.id)
+        db.session.query(PoemSource).filter_by(poem_id=poem.id).delete(synchronize_session=False)
+        db.session.expire(poem, ["lines", "sources"])
+        db.session.delete(poem)
+        db.session.commit()
+
+
+def list_my_poems(user: User, page: int = 1, page_size: int = 10):
+    query = db.session.query(Poem).filter(Poem.created_by_id == user.id)
+    total = query.count()
+    poems = (
+        query.order_by(Poem.created_at.desc(), Poem.id.desc())
+        .offset((page - 1) * page_size).limit(page_size).all()
+    )
+    ids = [p.id for p in poems]
+    line_counts = {}
+    if ids:
+        line_counts = dict(
+            db.session.query(PoemLine.poem_id, func.count(PoemLine.id))
+            .filter(PoemLine.poem_id.in_(ids)).group_by(PoemLine.poem_id).all()
+        )
+    status_map = _verification_status_map(ids)
+    owners = _owner_map(poems)
+    items = [
+        _serialize_poem_brief(
+            p, line_counts.get(p.id, 0), status_map.get(p.id, "UNVERIFIED"),
+            owners, viewer_id=user.id, include_created_at=True,
+        )
+        for p in poems
+    ]
+    return items, total
 
 
 # ---------- 精确匹配 ----------

@@ -38,6 +38,7 @@ erDiagram
 | token_version | INTEGER NOT NULL DEFAULT 1 | 改密时 +1，使旧 JWT 失效 |
 | is_active | BOOLEAN NOT NULL DEFAULT 1 | |
 | is_bot | BOOLEAN NOT NULL DEFAULT 0 | 是否为机器人账号（人机对战自动创建，随机风雅昵称，不可登录） |
+| avatar_filename | VARCHAR(255) NULL | 自定义头像文件名（存于 `AVATAR_UPLOAD_DIR`，默认 `backend/data/avatars/`）；NULL 表示使用按用户名自动生成的默认头像；可通过 `DELETE /api/users/avatar` 恢复默认 |
 | created_at | DATETIME NOT NULL | |
 | updated_at | DATETIME NOT NULL | |
 
@@ -58,12 +59,14 @@ erDiagram
 | content_hash | CHAR(64) NOT NULL | sha256(换行统一后的原始正文) |
 | quality_flag | VARCHAR(16) NOT NULL DEFAULT 'OK' | `OK` / `ANOMALY`（异常/待核验，保留不删除） |
 | quality_note | TEXT NULL | 异常说明 |
+| created_by_id | INTEGER NULL（无外键） | 用户投稿作品的创建者 users.id；系统导入作品为 NULL；仅创建者可修改/删除 |
 | created_at | DATETIME NOT NULL | |
 
-- 唯一：`uq_poems_title_author_hash (title, author, content_hash)` — 支撑导入幂等。
-- 索引：`title`、`author`、`dynasty`、`content_hash`。
+- 唯一：`uq_poems_title_author_hash (title, author, content_hash)` — 支撑导入幂等与用户投稿去重。
+- 索引：`title`、`author`、`dynasty`、`content_hash`、`created_by_id`。
 - 同文本多来源不丢失：同 (title, author, content_hash) 只建一条 poem，来源全部写入 poem_sources。
 - 同题标点变体（文本 hash 不同）各建一条 poem，均保留。
+- 用户投稿（POST /api/poems）：服务端自动写入 `normalized_content`、`content_hash`（sha256(正文)）、`poem_lines`、`poem_line_keywords`、`poem_sources(source_type='user_submitted', verification_status='UNVERIFIED')`，并同步 `keywords.line_count/is_playable`；修改正文时重建诗句与索引；删除时回退关键词计数并将历史 `game_moves.poem_line_id/end_line_id`、`mistakes.poem_line_id` 置空。
 
 ### 2.3 poem_lines — 拆分后的诗句
 
@@ -261,7 +264,7 @@ erDiagram
 
 - **单次结算**：`games` 的条件 UPDATE（`WHERE id=? AND status='PLAYING' AND turn_number=?` 或 `status='PLAYING'`）依赖事务与写锁（写事务在首条写语句前以 SQLite `BEGIN IMMEDIATE` 开启，读语句不占锁）；`turn_number` 变化用于提交 CAS。结算成功（rowcount=1）的同一事务内删除该房间的 `game_players` 与 `game_rooms` 记录。
 - **CheckConstraint**：`game_rooms.timeout_seconds` 与 `games.timeout_seconds` 均在数据库层限制 30~120，业务层再校验一次。
-- **删除策略**：用户、对局、诗词均不做级联删除；`poem_lines`/`poem_line_keywords` 随诗作级联（仅导入侧）。错题硬删除。房间按生命周期清理：对局结束/等待房间无剩余成员时删除房间与其成员记录（历史对局通过 `games.room_name` 快照展示房间名）。
-- **迁移原则**：每次模型变更通过 Flask-Migrate 生成迁移脚本；迁移不得删除已有用户/对局/诗词数据（只增不改不删）；初始迁移一次建全全部表。例外：迁移 `c8a1f0d2e3b4` 按产品需求为 `games` 增加 `room_name` 快照（并回填）、移除 `games.room_id` 外键并清理历史遗留的 `CLOSED`/`FINISHED` 房间记录；SQLite 无法在事务内切换 `PRAGMA foreign_keys`，故 `migrations/env.py` 为迁移使用独立连接（不开启外键强制）。
+- **删除策略**：用户、对局、系统导入诗词均不做级联删除；`poem_lines`/`poem_line_keywords` 随诗作级联；用户投稿作品允许创建者删除（历史引用置空）。错题硬删除。房间按生命周期清理：对局结束/等待房间无剩余成员时删除房间与其成员记录（历史对局通过 `games.room_name` 快照展示房间名）。
+- **迁移原则**：每次模型变更通过 Flask-Migrate 生成迁移脚本；迁移不得删除已有用户/对局/诗词数据（只增不改不删）；初始迁移一次建全全部表。例外：迁移 `c8a1f0d2e3b4` 按产品需求为 `games` 增加 `room_name` 快照（并回填）、移除 `games.room_id` 外键并清理历史遗留的 `CLOSED`/`FINISHED` 房间记录；SQLite 无法在事务内切换 `PRAGMA foreign_keys`，故 `migrations/env.py` 为迁移使用独立连接（不开启外键强制）。迁移 `e5b7c9d1a2f3` 为 `poems` 增加 `created_by_id` 列与索引（用户投稿管理，轻量 ADD COLUMN 不重建 9 万行作品表）。迁移 `a1b2c3d4e5f6` 为 `users` 增加 `avatar_filename` 列（自定义头像，NULL 使用默认头像）；头像文件存放于 `backend/data/avatars/`（已加入 `.gitignore`），文件名 `u{user_id}_{随机串}.{png|jpg|webp|gif}`，替换或恢复默认时删除旧文件。
 - **MySQL 迁移注意**：DATETIME 统一 UTC 存储；部分唯一索引在 MySQL 用唯一索引 + 服务层判定替代；SQLite 写事务的 `BEGIN IMMEDIATE` 替换为 InnoDB 事务 + `SELECT ... FOR UPDATE`；文本列字符集 `utf8mb4`。模型字段类型均为通用类型（Integer/String/Text/DateTime/Boolean），无 SQLite 专有类型。
 - **统计口径**：总对局数 = 已结束对局（win+loss）；胜率 = wins / (wins+losses)（无对局为 0）；累计有效提交 = `game_moves.is_valid=1` 计数；错题数 = `mistakes` 计数。

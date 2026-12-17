@@ -9,16 +9,22 @@ B. 人机对战：主页入口 → 与创建房间同页面 → 自动邀请机�
    → 用户点击开始游戏 → 机器人自动接诗（真实调度 1.5~4s，自定义令字模式）→ 放弃结算 → 历史显示机器人
 C. 「开始游戏」人数不足提示；单人离开 → 房间自动解散并从数据库删除（大厅不再展示）；房主离开移交
 D. 自定义令字合法性校验：非法令字前端提示不允许创建；后端同样拒绝（2007）
+E. 添加诗词到题库：主页入口 → 表单（按诗词表字段）→ 我的诗词管理（修改/删除）
+   → 诗词库检索标记「我的投稿」→ 真实对局中提交新增诗句有效且机器人自动应战
+F. 错题本清空（二次确认后清空本人全部错题）；个人中心上传自定义头像（顶栏/个人中心同步显示），
+   并可一键恢复按用户名自动生成的默认头像（旧头像文件清理）
 """
 import argparse
 import base64
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
+import zlib
 from pathlib import Path
 
 import requests
@@ -40,6 +46,7 @@ class Tab:
         self.msg_id = 0
         self.send("Page.enable")
         self.send("Runtime.enable")
+        self.send("DOM.enable")
         self.send("Page.addScriptToEvaluateOnNewDocument", {
             "source": (
                 "window.__capturedErrors = [];"
@@ -117,6 +124,13 @@ class Tab:
         )
         if not ok:
             raise AssertionError(f"找不到按钮: {text}")
+
+    def set_file_input(self, selector, file_path):
+        doc = self.send("DOM.getDocument", {"depth": -1})
+        node = self.send("DOM.querySelector", {"nodeId": doc["root"]["nodeId"], "selector": selector})
+        if not node.get("nodeId"):
+            raise AssertionError(f"找不到文件输入框: {selector}")
+        self.send("DOM.setFileInputFiles", {"nodeId": node["nodeId"], "files": [str(file_path)]})
 
     def errors(self):
         try:
@@ -225,7 +239,35 @@ def main() -> None:
         assert tab_a.eval("sessionStorage.getItem('fhl_token')") == token_a
         tab_a.navigate(app_url + "/")
         tab_a.wait_text(name_a)
-        assert name_a not in (tab_a.eval("document.body.innerText") if False else "")
+        # 主页去重：移除「与人机对战」「进入大厅」按钮；卡片仅保留名称；导航栏去除个人中心，改由右上角头像+昵称进入
+        card_titles = tab_a.eval("[...document.querySelectorAll('a.entry-card h3')].map(el => el.innerText.trim())")
+        assert card_titles == ["人机对战", "创建房间", "添加诗词"], card_titles
+        card_extra = tab_a.eval(
+            "[...document.querySelectorAll('a.entry-card')].map(a => ({"
+            " p: a.querySelectorAll('p').length, cta: a.querySelectorAll('.entry-cta').length,"
+            " text: a.innerText.replace(/\\s+/g, '') }))"
+        )
+        assert all(x["p"] == 0 and x["cta"] == 0 for x in card_extra), card_extra
+        assert [x["text"] for x in card_extra] == ["人机对战", "创建房间", "添加诗词"], card_extra
+        nav_hrefs = tab_a.eval("[...document.querySelectorAll('nav.nav a')].map(a => a.getAttribute('href'))")
+        assert nav_hrefs == ["/lobby", "/poems", "/mistakes", "/history"], nav_hrefs
+        assert tab_a.eval("document.querySelector('.user-profile-link')?.getAttribute('href')") == "/profile"
+        assert tab_a.eval(
+            "(() => { const a = document.querySelector('.user-profile-link');"
+            " return !!a && !!a.querySelector('.user-avatar')"
+            " && a.querySelector('.username')?.innerText.trim() === %s })()"
+            % json.dumps(name_a)
+        ) is True
+        assert tab_a.eval(
+            "(() => { const img = document.querySelector('.brand img.brand-mark');"
+            " return !!img && img.complete && img.naturalWidth > 0 })()"
+        ) is True, "导航栏古风 logo 未加载"
+        card_hrefs = tab_a.eval("[...document.querySelectorAll('a.entry-card')].map(a => a.getAttribute('href'))")
+        assert not (set(nav_hrefs) & set(card_hrefs)), (nav_hrefs, card_hrefs)
+        button_texts = tab_a.eval("[...document.querySelectorAll('button')].map(b => (b.innerText || '').trim())")
+        assert not any(("与人机对战" in t or "进入大厅" in t) for t in button_texts), button_texts
+        tab_a.screenshot("n00_home_layout.png")
+        print("   主页布局：卡片仅保留名称，导航栏去除个人中心（右上角头像+昵称进入），新古风 logo 已显示")
         api_a = Api(api_url, token_a)
         api_b = Api(api_url, token_b)
 
@@ -412,6 +454,213 @@ def main() -> None:
         raw_body = raw_resp.json()
         assert raw_body["code"] == 2007 and "不在合法令字库中" in raw_body["message"], raw_body
         print("   非法令字被前端表单校验拦截，后端接口返回 2007 同样拒绝")
+
+        print("E) 添加诗词到题库 → 我的诗词管理（修改/删除）→ 对局中使用新增诗句")
+        tab_a.navigate(app_url + "/")
+        tab_a.wait_text("添加诗词")
+        clicked = tab_a.eval(
+            "(() => { const card = [...document.querySelectorAll('a.entry-card')]"
+            ".find(a => (a.innerText || '').includes('添加诗词')); if (!card) return false; card.click(); return true; })()"
+        )
+        assert clicked, "主页未找到「添加诗词」入口"
+        tab_a.wait_js("location.pathname === '/poems/mine'", timeout=10)
+        tab_a.wait_text("我的诗词")
+        poem_title = f"新亭投稿{stamp}"
+        edited_title = f"新亭投稿改{stamp}"
+        poem_line = "月映新亭投稿句"
+        poem_content = "月映新亭投稿句，清风入我怀。\n花发新枝满院香。"
+        tab_a.set_input_by_placeholder("如：静夜思", poem_title)
+        tab_a.set_input_by_placeholder("如：李白", "投稿诗人")
+        tab_a.set_input_by_placeholder("选填，如：用户原创", "测试诗社")
+        filled = tab_a.eval(
+            "(() => { const el = document.querySelector('textarea'); if (!el) return false;"
+            " const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;"
+            " setter.call(el, %s);"
+            " el.dispatchEvent(new Event('input', { bubbles: true }));"
+            " el.dispatchEvent(new Event('change', { bubbles: true }));"
+            " return true; })()" % json.dumps(poem_content)
+        )
+        assert filled, "未找到诗词正文输入框"
+        tab_a.wait_text("共 3 句")
+        tab_a.click_button("添加到题库")
+        tab_a.wait_text(poem_title, timeout=10)
+        tab_a.wait_text("已添加到题库", timeout=8)
+        tab_a.screenshot("n11_my_poems_added.png")
+        mine = api_a.get("/api/poems/mine", {"page_size": 50})
+        created_items = [i for i in mine["items"] if i["title"] == poem_title]
+        assert len(created_items) == 1, mine
+        poem_id = created_items[0]["id"]
+        created_detail = api_a.get(f"/api/poems/{poem_id}")
+        assert created_detail["author"] == "投稿诗人"
+        assert len(created_detail["lines"]) == 3
+        assert created_detail["can_manage"] is True
+
+        # 诗词库检索可见并带「我的投稿」标记
+        tab_a.navigate(app_url + "/poems")
+        tab_a.wait_text("诗词库")
+        tab_a.set_input_by_placeholder("作品名称", poem_title)
+        tab_a.click_button("搜索")
+        tab_a.wait_text(poem_title, timeout=8)
+        tab_a.wait_text("我的投稿")
+        tab_a.screenshot("n12_poem_library_submission.png")
+
+        # 使用新增诗句进行真实对局（浏览器提交给机器人）
+        b_room = api_a.post("/api/rooms", {
+            "room_name": f"投稿验证局{stamp}", "keyword_mode": "CUSTOM",
+            "custom_keyword": "月", "timeout_seconds": 60,
+        })
+        with_bot = api_a.post(f"/api/rooms/{b_room['id']}/add-bot")
+        bot_uid = [p for p in with_bot["players"] if p.get("is_bot")][0]["id"]
+        api_a.post(f"/api/rooms/{b_room['id']}/start")
+        tab_a.navigate(app_url + f"/rooms/{b_room['id']}")
+        tab_a.wait_js(r"/^\/games\/\d+$/.test(location.pathname)", timeout=15)
+        poem_game_id = int(tab_a.eval("Number(location.pathname.split('/').pop())"))
+        tab_a.wait_text("本局令字")
+        # 若机器人先手，等待其自动落子回到人类回合
+        tab_a.wait_text("轮到你作答", timeout=18)
+        moves_before = tab_a.eval("document.querySelectorAll('.move-item').length") or 0
+        tab_a.set_input_by_placeholder("例如：明月几时有", poem_line)
+        tab_a.click_button("提交诗句")
+        human_move = None
+        bot_replied = False
+        deadline = time.time() + 12
+        while time.time() < deadline:
+            gd = api_a.get(f"/api/games/{poem_game_id}")
+            human_moves = [m for m in gd["moves"]
+                           if m["player_id"] != bot_uid and poem_line in (m.get("submitted_text") or "")]
+            if human_moves:
+                human_move = human_moves[0]
+            if human_move and any(m["player_id"] == bot_uid and m["is_valid"] for m in gd["moves"]):
+                bot_replied = True
+                break
+            time.sleep(0.4)
+        assert human_move is not None and human_move["is_valid"] is True, gd
+        assert human_move["poem"] and human_move["poem"]["title"] == poem_title, human_move
+        assert bot_replied, "机器人应在新增诗句提交后自动应战"
+        tab_a.wait_text("轮到你作答", timeout=15)
+        tab_a.screenshot("n13_poem_used_in_battle.png")
+        print(f"   对局中成功提交新增诗句「{poem_line}」→ 判定有效（《{poem_title}》），机器人自动应战")
+        tab_a.click_button("放弃本局")
+        tab_a.wait_text(RESIGN_CONFIRM_TEXT)
+        tab_a.click_button("确定放弃", scope="document.querySelector('.el-message-box')")
+        tab_a.wait_js(f"location.pathname === '/games/{poem_game_id}/result'", timeout=15)
+        tab_a.wait_text("完整对战记录")
+        tab_a.wait_text(poem_title, timeout=8)
+
+        # 我的诗词：修改
+        tab_a.navigate(app_url + "/poems/mine")
+        tab_a.wait_text(poem_title)
+        tab_a.click_button("修改")
+        tab_a.wait_text("修改诗词")
+        tab_a.set_input_by_placeholder("如：静夜思", edited_title)
+        tab_a.click_button("保存修改")
+        tab_a.wait_text(edited_title, timeout=10)
+        tab_a.wait_text("已保存", timeout=8)
+        updated_detail = api_a.get(f"/api/poems/{poem_id}")
+        assert updated_detail["title"] == edited_title
+        assert len(updated_detail["lines"]) == 3
+        tab_a.screenshot("n14_my_poems_edited.png")
+
+        # 我的诗词：删除（二次确认）
+        tab_a.click_button("删除")
+        tab_a.wait_text("确定删除")
+        tab_a.click_button("确定删除", scope="document.querySelector('.el-message-box')")
+        tab_a.wait_js("document.querySelectorAll('.my-poem-card').length === 0", timeout=10)
+        tab_a.wait_text("已删除", timeout=8)
+        mine_after = api_a.get("/api/poems/mine", {"page_size": 50})
+        assert all(i["id"] != poem_id for i in mine_after["items"])
+        raw_deleted = api_a.s.get(f"{api_url}/api/poems/{poem_id}", timeout=20)
+        assert raw_deleted.status_code == 404 and raw_deleted.json()["code"] == 5001, raw_deleted.text
+        tab_a.screenshot("n15_my_poems_deleted.png")
+        print("   我的诗词：添加 / 诗词库检索 / 对局使用 / 修改 / 删除 全流程通过")
+
+        print("F) 错题本清空 + 自定义头像上传与恢复默认头像")
+        # 通过真实对局让用户 A 产生一条错题
+        m_room = api_a.post("/api/rooms", {
+            "room_name": f"错题清空验证{stamp}", "keyword_mode": "CUSTOM",
+            "custom_keyword": "月", "timeout_seconds": 60,
+        })
+        api_b.post(f"/api/rooms/{m_room['id']}/join")
+        m_game = api_a.post(f"/api/rooms/{m_room['id']}/start")["game"]
+        if m_game["current_player_id"] == user_b["id"]:
+            real_line = api_b.get("/api/poems/keyword/月", {"page_size": 1})["items"][0]["original_text"]
+            api_b.post(f"/api/games/{m_game['id']}/submit",
+                       {"content": real_line, "request_id": str(uuid.uuid4())})
+        wrong_line = f"错题清空标记{stamp}"
+        wrong_resp = api_a.post(f"/api/games/{m_game['id']}/submit",
+                                {"content": wrong_line, "request_id": str(uuid.uuid4())})
+        assert wrong_resp["valid"] is False, wrong_resp
+        mistakes_before = api_a.get("/api/mistakes", {"page_size": 50})
+        assert any(i["original_input"] == wrong_line for i in mistakes_before["items"])
+
+        tab_a.navigate(app_url + "/mistakes")
+        tab_a.wait_text("错题本")
+        tab_a.wait_text(wrong_line)
+        tab_a.click_button("清空错题本")
+        tab_a.wait_text("确定清空全部错题")
+        tab_a.click_button("确定清空", scope="document.querySelector('.el-message-box')")
+        tab_a.wait_text("暂无错题记录", timeout=10)
+        assert api_a.get("/api/mistakes", {"page_size": 50})["total"] == 0
+        tab_a.screenshot("n16_mistakes_cleared.png")
+        print("   错题本清空：二次确认后清空本人全部错题，其他用户不受影响")
+
+        # 生成一个有效的 48x48 PNG 测试头像
+        png_dir = Path(tempfile.mkdtemp(prefix="fhl-avatar-"))
+        png_path = png_dir / "avatar.png"
+
+        def _chunk(tag, payload):
+            return (struct.pack(">I", len(payload)) + tag + payload
+                    + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF))
+
+        w = h = 48
+        rows = b"".join(b"\x00" + bytes([159, 58, 43] * w) for _ in range(h))
+        png_path.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + _chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + _chunk(b"IDAT", zlib.compress(rows))
+            + _chunk(b"IEND", b"")
+        )
+        tab_a.navigate(app_url + "/profile")
+        tab_a.wait_text("账户信息")
+        tab_a.wait_text("恢复默认头像")
+        assert tab_a.eval("document.querySelectorAll('.account-banner .user-avatar img').length") == 0
+        assert tab_a.eval(
+            "(() => { const b = [...document.querySelectorAll('.avatar-actions button')]"
+            ".find(x => (x.innerText || '').includes('恢复默认头像')); return !!b && b.disabled })()"
+        ) is True
+        tab_a.set_file_input("input[type=file]", png_path)
+        tab_a.wait_text("头像已更新", timeout=10)
+        tab_a.wait_js(
+            "(() => { const img = document.querySelector('.account-banner .user-avatar img');"
+            " return !!img && img.complete && img.naturalWidth > 0 })()", timeout=10)
+        prof_after = api_a.get("/api/users/profile")
+        avatar_url = prof_after["avatar_url"]
+        assert avatar_url and avatar_url.startswith("/api/users/avatars/"), prof_after
+        assert tab_a.eval("document.querySelector('.account-banner .user-avatar img')?.getAttribute('src')") == avatar_url
+        assert tab_a.eval(
+            "(() => { const img = document.querySelector('.user-profile-link img');"
+            " return !!img && img.getAttribute('src') === %s })()" % json.dumps(avatar_url)
+        ) is True
+        raw_avatar = requests.get(api_url + avatar_url, timeout=20)
+        assert raw_avatar.status_code == 200 and raw_avatar.content.startswith(b"\x89PNG")
+        tab_a.screenshot("n17_profile_avatar_custom.png")
+        print("   自定义头像已上传，个人中心与顶栏同步显示")
+
+        tab_a.wait_js(
+            "(() => { const b = [...document.querySelectorAll('.avatar-actions button')]"
+            ".find(x => (x.innerText || '').includes('恢复默认头像')); return !!b && !b.disabled })()",
+            timeout=6,
+        )
+        tab_a.click_button("恢复默认头像")
+        tab_a.wait_text("已恢复默认头像", timeout=10)
+        tab_a.wait_js(
+            "(() => document.querySelectorAll('.account-banner .user-avatar img').length === 0"
+            " && document.querySelectorAll('.user-profile-link img').length === 0)()", timeout=8)
+        assert api_a.get("/api/users/profile")["avatar_url"] is None
+        assert requests.get(api_url + avatar_url, timeout=20).status_code == 404
+        tab_a.screenshot("n18_profile_avatar_restored.png")
+        shutil.rmtree(png_dir, ignore_errors=True)
+        print("   恢复默认头像成功（按用户名自动生成），旧头像文件已清理")
 
         all_errors = tab_a.errors() + tab_b.errors()
         if all_errors:

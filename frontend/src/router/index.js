@@ -30,6 +30,7 @@ const routes = [
       { path: 'history', name: 'history', component: () => import('@/views/HistoryView.vue'), meta: { title: '游戏记录' } },
       { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue'), meta: { title: '个人中心' } },
       { path: 'poems', name: 'poems', component: () => import('@/views/PoemLibraryView.vue'), meta: { title: '诗词库' } },
+      { path: 'poems/mine', name: 'my-poems', component: () => import('@/views/MyPoemsView.vue'), meta: { title: '我的诗词' } },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },

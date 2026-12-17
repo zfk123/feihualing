@@ -43,6 +43,7 @@ def app(tmp_path):
         "KEYWORD_PLAYABLE_MIN_LINES": 3,
         "BOT_AUTO_MOVE_ENABLED": False,
         "DISCONNECT_ROOM_GRACE_SECONDS": 0.05,
+        "AVATAR_UPLOAD_DIR": str(tmp_path / "avatars"),
     })
     with application.app_context():
         db.create_all()

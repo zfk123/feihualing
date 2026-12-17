@@ -68,4 +68,8 @@ class Config:
     # 等待房间成员 Socket 断线后的宽限清理时间（秒）
     DISCONNECT_ROOM_GRACE_SECONDS = float(os.environ.get("DISCONNECT_ROOM_GRACE_SECONDS", "15"))
 
+    # 用户自定义头像：本地存储目录与大小上限（默认 2MB）
+    AVATAR_UPLOAD_DIR = os.environ.get("AVATAR_UPLOAD_DIR") or str(DATA_DIR / "avatars")
+    AVATAR_MAX_BYTES = int(os.environ.get("AVATAR_MAX_BYTES", str(2 * 1024 * 1024)))
+
     SOCKETIO_ASYNC_MODE = os.environ.get("SOCKETIO_ASYNC_MODE", "gevent")

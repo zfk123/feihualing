@@ -1,5 +1,5 @@
 <template>
-  <div class="page narrow">
+  <div class="page narrow room-page">
     <div v-if="loadError" class="panel">
       <el-result icon="warning" title="无法进入房间" :sub-title="loadError">
         <template #extra>
@@ -12,12 +12,14 @@
       <div class="page-head">
         <div>
           <h2 class="page-title">{{ room.room_name }}</h2>
-          <p class="page-subtitle">
-            房间号 {{ room.id }} ·
-            <el-tag size="small" :type="ROOM_STATUS_TAG_TYPES[room.status] || 'info'">
+          <div class="page-subtitle room-meta">
+            <span class="meta-pill">房间号 {{ room.id }}</span>
+            <el-tag size="small" :type="ROOM_STATUS_TAG_TYPES[room.status] || 'info'" effect="plain">
               {{ ROOM_STATUS_LABELS[room.status] || room.status }}
             </el-tag>
-          </p>
+            <span class="meta-pill">{{ room.keyword_mode === 'CUSTOM' ? '自定义令字' : '随机令字' }}</span>
+            <span class="meta-pill">每回合 {{ room.timeout_seconds }} 秒</span>
+          </div>
         </div>
         <div class="head-actions">
           <el-button v-if="isHost" :icon="Setting" :disabled="room.status !== 'WAITING'" @click="openEdit">
@@ -33,69 +35,71 @@
           >
             开始游戏
           </el-button>
-          <el-button type="danger" plain @click="leaveRoom">离开房间</el-button>
+          <el-button type="danger" plain :icon="Close" @click="leaveRoom">离开房间</el-button>
         </div>
       </div>
 
       <div class="waiting-grid">
-        <div class="panel">
-          <h3 class="section-title">对局玩家（{{ room.player_count }}/2）</h3>
+        <section class="panel seats-panel" aria-labelledby="seats-title">
+          <h3 id="seats-title" class="section-title">对局玩家（{{ room.player_count }}/2）</h3>
           <div class="seat-list">
             <div v-for="i in 2" :key="i" class="seat" :class="{ filled: !!room.players[i - 1] }">
               <template v-if="room.players[i - 1]">
-                <span class="seat-avatar poem-text">诗</span>
+                <UserAvatar :user="room.players[i - 1]" :size="46" />
                 <div class="seat-info">
                   <div class="seat-name">
                     {{ room.players[i - 1].username }}
-                    <el-tag v-if="room.players[i - 1].is_host" size="small" type="warning">房主</el-tag>
+                    <el-tag v-if="room.players[i - 1].is_host" size="small" type="warning" effect="plain">房主</el-tag>
                     <el-tag v-if="room.players[i - 1].is_bot" size="small" type="info">机器人</el-tag>
-                    <el-tag v-if="room.players[i - 1].id === auth.userId" size="small">我</el-tag>
+                    <el-tag v-if="room.players[i - 1].id === auth.userId" size="small" effect="plain">我</el-tag>
                   </div>
-                  <div class="muted small">
-                    {{ room.players[i - 1].is_bot ? '机器人陪练已入座，等待房主开始' : '已入座，等待开局' }}
+                  <div class="muted small seat-sub">
+                    {{ room.players[i - 1].is_bot ? '等待房主开始' : '等待开局' }}
                   </div>
                 </div>
-                <el-tag type="success" effect="plain">就绪</el-tag>
+                <el-tag type="success" effect="plain" class="ready-tag">就绪</el-tag>
               </template>
               <template v-else>
-                <span class="seat-avatar empty">?</span>
+                <span class="seat-avatar empty">
+                  <el-icon><Plus /></el-icon>
+                </span>
                 <div class="seat-info">
                   <div class="seat-name muted">等待玩家加入…</div>
-                  <div class="muted small">可在大厅找到本房间并加入</div>
                 </div>
               </template>
             </div>
           </div>
-          <p v-if="isHost && room.player_count < 2" class="muted small waiting-tip">
-            第二位玩家加入后即可点击「开始游戏」
-          </p>
-          <p v-else-if="isHost && hasBot" class="muted small waiting-tip">
-            机器人已就座，点击「开始游戏」进入对局
-          </p>
-          <p v-else-if="!isHost && room.player_count >= 2" class="muted small waiting-tip">
-            双方已就绪，等待房主开始游戏…
-          </p>
-        </div>
 
-        <div class="panel">
-          <h3 class="section-title">房间设置</h3>
-          <el-descriptions :column="1" border>
+          <p v-if="isHost && room.player_count < 2" class="waiting-tip">
+            <el-icon><InfoFilled /></el-icon>
+            <span>等待第二位玩家加入</span>
+          </p>
+          <p v-else-if="isHost && hasBot" class="waiting-tip">
+            <el-icon><CircleCheck /></el-icon>
+            <span>机器人已就座，可以开始游戏</span>
+          </p>
+          <p v-else-if="!isHost && room.player_count >= 2" class="waiting-tip">
+            <el-icon><Clock /></el-icon>
+            <span>等待房主开始游戏</span>
+          </p>
+        </section>
+
+        <section class="panel settings-panel" aria-labelledby="settings-title">
+          <h3 id="settings-title" class="section-title">房间设置</h3>
+          <el-descriptions :column="1" border class="settings-desc">
             <el-descriptions-item label="令字模式">
               {{ room.keyword_mode === 'CUSTOM' ? '自定义令字' : '随机令字' }}
             </el-descriptions-item>
             <el-descriptions-item v-if="room.keyword_mode === 'CUSTOM'" label="自定义令字">
-              <span class="keyword-seal small-seal">{{ room.custom_keyword }}</span>
+              <span class="keyword-seal small-seal poem-text">{{ room.custom_keyword }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="回合时限">{{ room.timeout_seconds }} 秒</el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ formatTime(room.created_at) }}</el-descriptions-item>
           </el-descriptions>
-          <p class="muted small hint">
-            开局后系统随机确定先手。每回合须在时限内提交包含令字的真实古诗词句，超时、放弃、错句或重复均判负。
-          </p>
-        </div>
+        </section>
       </div>
 
-      <el-dialog v-model="editVisible" title="修改房间设置" width="480px">
+      <el-dialog v-model="editVisible" title="修改房间设置" width="min(480px, 92vw)">
         <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-width="96px">
           <el-form-item label="房间名称" prop="room_name">
             <el-input v-model="editForm.room_name" maxlength="30" show-word-limit />
@@ -132,8 +136,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Setting, VideoPlay } from '@element-plus/icons-vue'
+import {
+  CircleCheck,
+  Clock,
+  Close,
+  InfoFilled,
+  Plus,
+  Setting,
+  VideoPlay,
+} from '@element-plus/icons-vue'
 import { gameApi, poemApi, roomApi } from '@/api'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { connectSocket } from '@/utils/socket'
 import { ROOM_STATUS_LABELS, ROOM_STATUS_TAG_TYPES, formatTime } from '@/utils/format'
@@ -156,8 +169,8 @@ const editRules = {
     {
       validator: (_r, value, callback) => {
         const v = (value || '').trim()
-        if (v.length < 2 || v.length > 30) callback(new Error('房间名称长度需为 2~30 个字符'))
-        else if (!/^[一-鿿A-Za-z0-9]+$/.test(v)) callback(new Error('房间名称只能包含中文、英文和数字'))
+        if (v.length < 2 || v.length > 30) callback(new Error('房间名称需为 2~30 个字符'))
+        else if (!/^[一-鿿A-Za-z0-9]+$/.test(v)) callback(new Error('房间名称仅限中文、英文和数字'))
         else callback()
       },
       trigger: 'blur',
@@ -168,12 +181,12 @@ const editRules = {
       async validator(_r, value) {
         if (editForm.keyword_mode !== 'CUSTOM') return
         const v = (value || '').trim()
-        if (!v || !/^[一-鿿]$/.test(v)) throw new Error('自定义令字必须是单个汉字')
+        if (!v || !/^[一-鿿]$/.test(v)) throw new Error('自定义令字须为单个汉字')
         let data
         try {
           data = await poemApi.keywords({ search: v, playable_only: 'true', page_size: 1 })
         } catch (e) {
-          throw new Error('令字库校验失败，请稍后重试')
+          throw new Error('令字库校验失败，请重试')
         }
         const inLib = (data.items || []).some((it) => it.character === v && it.is_playable)
         if (!inLib) throw new Error(`「${v}」不在合法令字库中，请重新输入`)
@@ -252,11 +265,11 @@ async function loadRoom() {
     const joined = data.players?.some((p) => p.id === auth.userId)
     if (!joined) {
       if (data.status !== 'WAITING') {
-        loadError.value = '房间不在等待状态，无法加入'
+        loadError.value = '房间已开始或已结束'
         return
       }
       if (data.player_count >= 2) {
-        loadError.value = '房间人数已满，无法加入'
+        loadError.value = '房间人数已满'
         return
       }
       data = await roomApi.join(roomId)
@@ -270,7 +283,7 @@ async function loadRoom() {
       }
     }
     if (data.status === 'FINISHED') {
-      ElMessage.info('该房间的对局已结束')
+      ElMessage.info('对局已结束')
       router.replace('/lobby')
       return
     }
@@ -297,12 +310,12 @@ async function refreshRoom() {
 async function startGame() {
   if (!room.value) return
   if (room.value.status !== 'WAITING') {
-    ElMessage.warning('房间已不在等待状态，已为你刷新')
+    ElMessage.warning('房间状态已变化')
     await refreshRoom()
     return
   }
   if (room.value.player_count < 2) {
-    ElMessage.warning('需要两名玩家才能开始游戏，请等待对手加入')
+    ElMessage.warning('需要两名玩家才能开始游戏')
     return
   }
   starting.value = true
@@ -313,16 +326,16 @@ async function startGame() {
     router.replace(`/games/${data.game_id}`)
   } catch (e) {
     if (e.code === 2004) {
-      ElMessage.warning('你不是该房间的房主（登录身份可能已变化），已为你刷新房间状态')
+      ElMessage.warning('仅房主可开始游戏')
       try {
         await auth.fetchMe()
       } catch (err) {
         // 忽略身份刷新失败
       }
     } else if (e.code === 2008) {
-      ElMessage.warning('需要两名玩家才能开始游戏，请等待对手加入')
+      ElMessage.warning('需要两名玩家才能开始游戏')
     } else if (e.code === 2003) {
-      ElMessage.warning('房间状态已变化，已为你刷新')
+      ElMessage.warning('房间状态已变化')
     } else {
       ElMessage.error(e.message || '开始游戏失败')
     }
@@ -334,11 +347,11 @@ async function startGame() {
 
 async function leaveRoom() {
   const solo = (room.value?.player_count || 0) <= 1
-  let message = '确定要离开房间吗？离开后若房间内没有其他玩家，房间将自动解散。'
+  let message = '确定离开房间？'
   if (isHost.value && room.value?.status === 'WAITING') {
     message = solo
-      ? '你是房主，离开后房间将自动解散，确定要离开吗？'
-      : '你是房主，离开后房主将移交给另一位玩家，确定要离开吗？'
+      ? '你是房主，离开后房间将自动解散，确定离开？'
+      : '你是房主，离开后房主将移交给对方，确定离开？'
   }
   try {
     await ElMessageBox.confirm(message, '离开房间', {
@@ -385,7 +398,7 @@ async function saveEdit() {
     }
     room.value = await roomApi.update(roomId, payload)
     editVisible.value = false
-    ElMessage.success('房间设置已更新')
+    ElMessage.success('设置已保存')
   } catch (e) {
     ElMessage.error(e.message || '更新失败')
   } finally {
@@ -405,8 +418,27 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.narrow {
-  max-width: 960px;
+.room-page {
+  max-width: 1020px;
+}
+
+.room-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--card-soft);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-soft);
 }
 
 .head-actions {
@@ -417,14 +449,13 @@ onBeforeUnmount(() => {
 
 .waiting-grid {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
+  grid-template-columns: 1.15fr 0.85fr;
   gap: 16px;
+  align-items: start;
 }
 
-@media (max-width: 800px) {
-  .waiting-grid {
-    grid-template-columns: 1fr;
-  }
+.seats-panel {
+  padding: 22px;
 }
 
 .seat-list {
@@ -437,21 +468,25 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 14px;
-  border: 1px dashed var(--line);
-  border-radius: 10px;
-  padding: 14px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+  background: var(--card-soft);
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 
 .seat.filled {
   border-style: solid;
-  background: #fbf7ec;
+  border-color: var(--line);
+  background: linear-gradient(150deg, #fffdf7, #fbf6ea);
+  box-shadow: var(--shadow-sm);
 }
 
 .seat-avatar {
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
-  background: var(--accent);
+  background: linear-gradient(155deg, #b9543f, var(--accent));
   color: #fff;
   display: inline-flex;
   align-items: center;
@@ -459,15 +494,19 @@ onBeforeUnmount(() => {
   font-size: 20px;
   font-weight: 700;
   flex-shrink: 0;
+  box-shadow: 0 3px 8px rgba(159, 58, 43, 0.24);
 }
 
 .seat-avatar.empty {
   background: var(--paper-deep);
-  color: var(--ink-soft);
+  color: var(--ink-faint);
+  box-shadow: none;
+  font-size: 20px;
 }
 
 .seat-info {
   flex: 1;
+  min-width: 0;
 }
 
 .seat-name {
@@ -476,21 +515,70 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+  font-size: 15px;
+}
+
+.seat-sub {
+  line-height: 1.5;
+}
+
+.ready-tag {
+  flex-shrink: 0;
+}
+
+.waiting-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-wash);
+  border: 1px solid rgba(159, 58, 43, 0.16);
+  color: var(--accent-strong);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.settings-desc {
+  margin-bottom: 12px;
 }
 
 .small-seal {
-  width: 32px;
-  height: 32px;
-  font-size: 18px;
-  border-radius: 6px;
+  width: 34px;
+  height: 34px;
+  font-size: 19px;
+  border-radius: 7px;
 }
 
 .hint {
   margin: 14px 0 0;
-  line-height: 1.7;
+  line-height: 1.75;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
 }
 
-.waiting-tip {
-  margin: 14px 0 0;
+@media (max-width: 820px) {
+  .waiting-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .seat {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .seat-avatar {
+    width: 40px;
+    height: 40px;
+    font-size: 18px;
+  }
+
+  .ready-tag {
+    display: none;
+  }
 }
 </style>

@@ -41,6 +41,10 @@ export const useAuthStore = defineStore('auth', {
       sessionStorage.setItem('fhl_user', JSON.stringify(user))
       return user
     },
+    updateUser(patch) {
+      this.user = { ...(this.user || {}), ...patch }
+      sessionStorage.setItem('fhl_user', JSON.stringify(this.user))
+    },
     async logout() {
       try {
         await authApi.logout()

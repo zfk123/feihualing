@@ -28,3 +28,8 @@ def room_lock(room_id: int):
 
 def game_lock(game_id: int):
     return striped_lock(f"game:{game_id}")
+
+
+def poem_catalog_lock():
+    """诗词投稿/修改/删除串行化：保证关键词索引计数（line_count/is_playable）更新不丢失。"""
+    return striped_lock("poem:catalog")

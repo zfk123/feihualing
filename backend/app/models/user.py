@@ -13,5 +13,7 @@ class User(db.Model):
     token_version = Column(Integer, nullable=False, default=1)
     is_active = Column(Boolean, nullable=False, default=True)
     is_bot = Column(Boolean, nullable=False, default=False, server_default=text("0"))
+    # 自定义头像文件名（位于 AVATAR_UPLOAD_DIR）；为空时前端按用户名自动生成默认头像
+    avatar_filename = Column(String(255), nullable=True)
     created_at = Column(DateTime, nullable=False, default=utcnow)
     updated_at = Column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)

@@ -21,7 +21,8 @@ def test_host_leave_transfers_host_and_both_leave_dissolves(env):
     assert detail["player_count"] == 1
     assert detail["host"]["id"] == guest["id"]
     assert detail["players"] == [
-        {"id": guest["id"], "username": guest["username"], "is_host": True, "is_bot": False}
+        {"id": guest["id"], "username": guest["username"], "avatar_url": None,
+         "is_host": True, "is_bot": False}
     ]
     # 新房主获得房主权限
     updated = client.post(f"/api/rooms/{room['id']}/update", headers=auth(guest["token"]),

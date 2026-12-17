@@ -1,9 +1,8 @@
 from flask import Blueprint
 from flask_jwt_extended import get_jwt, jwt_required
 
-from app.services import auth_service
+from app.services import auth_service, user_service
 from app.utils.auth import get_current_user
-from app.utils.clock import to_iso
 from app.utils.request_utils import json_body
 from app.utils.responses import ok
 
@@ -11,12 +10,7 @@ auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
 
 def serialize_user(user) -> dict:
-    return {
-        "id": user.id,
-        "username": user.username,
-        "created_at": to_iso(user.created_at),
-        "updated_at": to_iso(user.updated_at),
-    }
+    return user_service.serialize_auth_user(user)
 
 
 @auth_bp.post("/register")
@@ -30,7 +24,11 @@ def register():
 def login():
     data = json_body()
     token, user = auth_service.login(data.get("username"), data.get("password"))
-    return ok({"token": token, "user": {"id": user.id, "username": user.username}})
+    return ok({"token": token, "user": {
+        "id": user.id,
+        "username": user.username,
+        "avatar_url": user_service.avatar_url_for(user),
+    }})
 
 
 @auth_bp.post("/logout")

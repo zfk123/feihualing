@@ -48,6 +48,7 @@
         <h3 class="section-title">对局双方</h3>
         <div class="players-row">
           <div class="player-line" :class="{ winner: game.winner_id === game.player1?.id }">
+            <UserAvatar :user="game.player1" :size="28" />
             <span class="p-name">
               {{ game.player1?.username }}
               <el-tag v-if="game.player1?.is_bot" size="small" type="info">机器人</el-tag>
@@ -59,6 +60,7 @@
           </div>
           <div class="vs poem-text">对</div>
           <div class="player-line" :class="{ winner: game.winner_id === game.player2?.id }">
+            <UserAvatar :user="game.player2" :size="28" />
             <span class="p-name">
               {{ game.player2?.username }}
               <el-tag v-if="game.player2?.is_bot" size="small" type="info">机器人</el-tag>
@@ -73,13 +75,16 @@
 
       <div class="panel">
         <h3 class="section-title">完整对战记录</h3>
-        <el-empty v-if="!game.moves.length" description="本局没有提交记录" :image-size="70" />
+        <el-empty v-if="!game.moves.length" description="暂无提交记录" :image-size="70" />
         <el-table v-else :data="game.moves" size="small">
           <el-table-column prop="turn_number" label="回合" width="70" />
-          <el-table-column label="玩家" width="130">
+          <el-table-column label="玩家" width="150">
             <template #default="{ row }">
-              {{ row.player?.username }}
-              <el-tag v-if="row.player?.is_bot" size="small" type="info">机器人</el-tag>
+              <span class="player-cell">
+                <UserAvatar :user="row.player" :size="22" />
+                <span>{{ row.player?.username }}</span>
+                <el-tag v-if="row.player?.is_bot" size="small" type="info">机器人</el-tag>
+              </span>
             </template>
           </el-table-column>
           <el-table-column label="提交内容" min-width="230">
@@ -118,6 +123,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { gameApi } from '@/api'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import {
   END_REASON_LABELS,
@@ -151,45 +157,54 @@ onMounted(async () => {
 
 <style scoped>
 .result-page {
-  max-width: 1020px;
+  max-width: 1060px;
 }
 
 .result-banner {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 20px;
   flex-wrap: wrap;
   margin-bottom: 16px;
   border-left: 6px solid var(--gold);
+  overflow: hidden;
 }
 
 .result-banner.win {
-  border-left-color: #67c23a;
+  border-left-color: var(--jade);
+  background:
+    radial-gradient(circle at 92% 10%, rgba(63, 122, 69, 0.1), transparent 42%),
+    linear-gradient(140deg, #fffdf7, #f5faf2);
 }
 
 .result-banner.lose {
   border-left-color: var(--accent);
+  background:
+    radial-gradient(circle at 92% 10%, rgba(159, 58, 43, 0.08), transparent 42%),
+    linear-gradient(140deg, #fffdf7, #fbf2ee);
 }
 
 .banner-seal {
-  width: 64px;
-  height: 64px;
-  border-radius: 12px;
+  width: 66px;
+  height: 66px;
+  border-radius: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 34px;
+  font-size: 35px;
   font-weight: 700;
   color: #fff;
   flex-shrink: 0;
+  box-shadow: 0 5px 14px rgba(60, 40, 20, 0.18);
 }
 
 .result-banner.win .banner-seal {
-  background: linear-gradient(160deg, #7fb35a, #4e8a32);
+  background: linear-gradient(155deg, #5e9a64, var(--jade));
 }
 
 .result-banner.lose .banner-seal {
-  background: linear-gradient(160deg, #b64a34, var(--accent));
+  background: linear-gradient(155deg, #bf5842, var(--accent));
 }
 
 .banner-text {
@@ -199,14 +214,16 @@ onMounted(async () => {
 
 .banner-title {
   margin: 0 0 6px;
-  font-size: 24px;
+  font-size: clamp(22px, 2.6vw, 27px);
   letter-spacing: 0.1em;
+  color: var(--ink);
 }
 
 .banner-sub {
   margin: 0;
   color: var(--ink-soft);
   font-size: 14px;
+  line-height: 1.7;
 }
 
 .banner-actions {
@@ -227,17 +244,20 @@ onMounted(async () => {
   flex-direction: column;
   gap: 8px;
   align-items: flex-start;
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
 }
 
 .meta-label {
   font-size: 12px;
   color: var(--ink-soft);
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
 }
 
 .meta-value {
   font-size: 20px;
   font-weight: 700;
+  color: var(--ink);
 }
 
 .meta-value.small-val {
@@ -246,10 +266,10 @@ onMounted(async () => {
 }
 
 .small-seal {
-  width: 40px;
-  height: 40px;
-  font-size: 22px;
-  border-radius: 8px;
+  width: 42px;
+  height: 42px;
+  font-size: 23px;
+  border-radius: 9px;
 }
 
 .players-panel {
@@ -267,29 +287,67 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 11px 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  min-width: 180px;
+  border-radius: var(--radius-sm);
+  min-width: 190px;
   justify-content: space-between;
+  background: var(--card-soft);
 }
 
 .player-line.winner {
-  border-color: #67c23a;
-  background: #f5fbf0;
+  border-color: rgba(63, 122, 69, 0.5);
+  background: var(--jade-wash);
 }
 
 .p-name {
   font-weight: 600;
   font-family: var(--serif);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.player-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .vs {
   font-size: 18px;
   color: var(--gold);
+  font-family: var(--serif);
 }
 
 .move-text {
   font-size: 15px;
+}
+
+@media (max-width: 640px) {
+  .meta-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .meta-card {
+    padding: 12px 14px;
+  }
+
+  .banner-actions {
+    width: 100%;
+  }
+
+  .banner-actions .el-button {
+    flex: 1;
+    margin-left: 0;
+  }
+
+  .player-line {
+    flex: 1;
+    min-width: 150px;
+  }
 }
 </style>
