@@ -58,7 +58,7 @@
   - `poem_lines.match_text` 历史数据最长 123 字符（SQLite 不校验 VARCHAR 长度），MySQL 严格模式报 `Data too long`，模型与迁移 `c3d4e5f6a7b8` 放宽至 `VARCHAR(255)`；
   - 机器人随机选句按方言使用 `RAND()`（MySQL）/ `RANDOM()`（SQLite）；
   - `c8a1f0d2e3b4` 删除 `games.room_id` 外键时 MySQL 分支通过 inspector 查询自动命名外键名。
-- **数据迁移脚本**（`deployment/migrate_sqlite_to_mysql.py`）：
+- **数据迁移脚本**（`deploy/migrate_sqlite_to_mysql.py`）：
   - `--dry-run`：正确列出 14 张表与 6,483,955 行计划；
   - 首次完整迁移：14 张表全部复制成功，其中 `poems=91,002`、`poem_lines=974,405`、`poem_line_keywords=5,314,770`，逐表行数校验一致，写入 `alembic_version=c3d4e5f6a7b8`，用时 96.0 秒；
   - `--overwrite` 重跑：清空并重新迁移成功（101.4 秒）；
@@ -160,7 +160,7 @@
 | 21 | 诗词库可追溯来源 | ✅ | poem_sources 全字段 + 详情接口/页面 + wikisource 抽样 |
 | 22 | 数据采集可重复执行且避免重复导入 | ✅ | 幂等重跑验证（inserted 0 / existing 91559） |
 | 23 | 通过自动化测试 | ✅ | 151 passed + MySQL 迁移/E2E 验证 + e2e + 浏览器验证（3 个脚本） |
-| 24 | 可在 Linux 部署 | ✅ | deploy/ + deployment/ 模板与脚本 + docs/DEPLOYMENT.md（本机以开发模式 + MySQL 验证） |
+| 24 | 可在 Linux 部署 | ✅ | deploy/ + deploy/ 模板与脚本 + docs/DEPLOYMENT.md（本机以开发模式 + MySQL 验证） |
 
 ## 5. 已知限制与说明
 
@@ -175,4 +175,4 @@
 - 机器人对局计入个人统计与历史记录；机器人无句可答时会主动认输（RESIGNED），极端情况下人类可能因此获胜。
 - 机器人不享受任何规则特权：选句会排除超出提交长度上限或带念白/校勘标记的候选；极端情况下若仍被校验拒绝会换句重试，重试耗尽则认输。
 - 数据库并发控制：运行期 MySQL InnoDB 事务 + 进程内分段锁 + 条件 UPDATE（CAS）+ 唯一约束/幂等表；等待对局/房间分段锁前先结束当前会话，避免持事务等待锁。SQLite 兼容层（按需写事务 `BEGIN IMMEDIATE`）保留用于自动化测试与临时切换；已用并发测试连续多轮重复运行验证稳定（详见 ARCHITECTURE.md §7）。
-- 离线数据采集/清洗脚本仍以 SQLite 作为暂存库，完成后通过 `deployment/migrate_sqlite_to_mysql.py` 迁入 MySQL（见 DEPLOYMENT.md §4.4）。
+- 离线数据采集/清洗脚本仍以 SQLite 作为暂存库，完成后通过 `deploy/migrate_sqlite_to_mysql.py` 迁入 MySQL（见 DEPLOYMENT.md §4.4）。

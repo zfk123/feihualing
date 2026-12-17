@@ -1,6 +1,6 @@
 -- 飞花令 MySQL 初始化脚本（MySQL 8.0+）
 -- 用法（使用具有建库/授权权限的账号，如 root）：
---   mysql -u root -p < deployment/init_mysql.sql
+--   mysql -u root -p < deploy/init_mysql.sql
 --
 -- 生产环境请先修改下面的数据库名、账号与密码，并与 backend/.env 中的 DATABASE_URL 保持一致。
 

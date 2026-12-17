@@ -3,14 +3,14 @@
 目标：把「飞花令在线对战小游戏」部署到 Linux 服务器（以 Ubuntu 22.04/24.04 为例），
 前后端同域经 Nginx 反向代理，HTTPS + WebSocket 正常可用。
 
-配套模板与脚本（位于仓库 `deploy/` 与 `deployment/`）：
+配套模板与脚本（位于仓库 `deploy/`）：
 - `deploy/gunicorn.conf.py` — Gunicorn（gevent worker，单进程）
 - `deploy/feihualing.service` — systemd 服务（依赖本机 `mysql.service`）
 - `deploy/nginx.conf` — Nginx 站点配置（静态资源 + /api + /socket.io WebSocket Upgrade + HTTPS）
 - `deploy/.env.production.example` — 生产环境变量示例
-- `deployment/init_mysql.sql` — 创建 `feihualing` 数据库（utf8mb4）与账号授权
-- `deployment/migrate_sqlite_to_mysql.py`（及 `.sh` / `.bat` 包装）— SQLite → MySQL 数据迁移脚本
-- `deployment/README.md` — 迁移脚本详细说明
+- `deploy/init_mysql.sql` — 创建 `feihualing` 数据库（utf8mb4）与账号授权
+- `deploy/migrate_sqlite_to_mysql.py`（及 `.sh` / `.bat` 包装）— SQLite → MySQL 数据迁移脚本
+- `deploy/README.md` — 迁移脚本详细说明
 
 ## 1. 环境要求
 
@@ -30,8 +30,7 @@
 /opt/feihualing/
 ├── backend/          # 后端 + 数据 + 虚拟环境 + .env
 ├── frontend/         # 前端源码与 dist 构建产物
-├── deploy/           # 部署模板
-├── deployment/       # MySQL 初始化 SQL 与 SQLite → MySQL 迁移脚本
+├── deploy/           # 部署模板、MySQL 初始化 SQL 与 SQLite → MySQL 迁移脚本
 └── docs/
 ```
 运行用户：`feihualing`（`sudo useradd -r -m -d /opt/feihualing -s /usr/sbin/nologin feihualing`，或按需调整家目录），确保对 `backend/data` 有读写权限（头像上传目录 `backend/data/avatars/`）。
@@ -66,7 +65,7 @@ chmod 600 /opt/feihualing/backend/.env
 
 关键变量：
 - `SECRET_KEY` / `JWT_SECRET_KEY`：生产必须修改。
-- `DATABASE_URL`：默认使用本地 MySQL `mysql+pymysql://feihualing:feihualing@127.0.0.1:3306/feihualing?charset=utf8mb4`；生产请改为强密码（与 `deployment/init_mysql.sql` 授权账号一致），使用其他主机/端口/库名时同步修改。
+- `DATABASE_URL`：默认使用本地 MySQL `mysql+pymysql://feihualing:feihualing@127.0.0.1:3306/feihualing?charset=utf8mb4`；生产请改为强密码（与 `deploy/init_mysql.sql` 授权账号一致），使用其他主机/端口/库名时同步修改。
 - `SOCKETIO_ASYNC_MODE=gevent`。
 - `SWEEPER_ENABLED=1`：后台超时扫描线程（gunicorn 导入 `run:app` 时由应用工厂启动）。
 - `CORS_ORIGINS=https://你的域名`。
@@ -75,8 +74,8 @@ chmod 600 /opt/feihualing/backend/.env
 
 ```bash
 # 1) 安装并启动 MySQL 8（Ubuntu：sudo apt install mysql-server && sudo systemctl enable --now mysql）
-# 2) 建库与账号授权：先按需修改 deployment/init_mysql.sql 中的密码，再用有权限账号执行
-sudo mysql -u root -p < /opt/feihualing/deployment/init_mysql.sql
+# 2) 建库与账号授权：先按需修改 deploy/init_mysql.sql 中的密码，再用有权限账号执行
+sudo mysql -u root -p < /opt/feihualing/deploy/init_mysql.sql
 
 # 3) 确认 backend/.env 的 DATABASE_URL 与库名/账号/密码一致，然后建表或升级表结构
 cd /opt/feihualing/backend
@@ -97,14 +96,14 @@ SWEEPER_ENABLED=0 .venv/bin/python -m flask --app run db upgrade
 cd /opt/feihualing
 # 1) 停止后端写入后备份旧 SQLite，再拷贝/上传到服务器（如需）
 # 2) 预览迁移计划（只读 SQLite，不连接 MySQL）
-backend/.venv/bin/python deployment/migrate_sqlite_to_mysql.py --dry-run --sqlite backend/data/feihualing.db
+backend/.venv/bin/python deploy/migrate_sqlite_to_mysql.py --dry-run --sqlite backend/data/feihualing.db
 # 3) 执行迁移（目标连接串默认读取 MYSQL_URL / DATABASE_URL / 本地默认 MySQL）
-backend/.venv/bin/python deployment/migrate_sqlite_to_mysql.py --sqlite backend/data/feihualing.db
+backend/.venv/bin/python deploy/migrate_sqlite_to_mysql.py --sqlite backend/data/feihualing.db
 ```
 
 - 脚本会自动在 MySQL 建表（与最新模型/Alembic head 一致）、按外键顺序分批迁移 14 张表（保留主键 ID）、逐表核对行数并写入 `alembic_version`；全量约 648 万行，本机实测约 96 秒。
 - 若目标库已有业务数据且确认已备份，可加 `--overwrite` 清空后重新迁移；`--mysql-url` 可显式指定连接串；`--batch-size` 调整每批行数。
-- 详细参数与故障排查见 `deployment/README.md`。
+- 详细参数与故障排查见 `deploy/README.md`。
 
 **方式 B：从原始 chinese-poetry 数据全新构建（无旧 SQLite 数据时）**
 
@@ -130,7 +129,7 @@ SWEEPER_ENABLED=0 .venv/bin/python -m flask --app run db upgrade
 # 3) 切回 MySQL 默认配置并把暂存库数据迁入 MySQL
 unset DATABASE_URL
 cd /opt/feihualing
-backend/.venv/bin/python deployment/migrate_sqlite_to_mysql.py --sqlite backend/data/feihualing.db --overwrite
+backend/.venv/bin/python deploy/migrate_sqlite_to_mysql.py --sqlite backend/data/feihualing.db --overwrite
 ```
 
 说明：
@@ -246,7 +245,7 @@ sudo systemctl stop feihualing
 gunzip -c /opt/feihualing/backups/feihualing-YYYY-MM-DD.sql.gz | mysql --defaults-extra-file=/opt/feihualing/.my.cnf feihualing
 sudo systemctl start feihualing
 ```
-- 恢复前建议先备份当前 MySQL；若要恢复到全新空库，先按 §4.3 执行 `deployment/init_mysql.sql` 建库授权。
+- 恢复前建议先备份当前 MySQL；若要恢复到全新空库，先按 §4.3 执行 `deploy/init_mysql.sql` 建库授权。
 - 用户自定义头像为本地文件（`backend/data/avatars/`），需一并备份（如 `tar czf backups/avatars-$(date +%F).tar.gz backend/data/avatars`）。
 - 诗词数据可由 `data/raw/` 与数据脚本重建后迁移，无需强制纳入备份（备份重点：用户、对局、错题、统计、投稿诗词）。
 - 从旧 SQLite 迁移前，请先对旧 `backend/data/feihualing.db` 做文件备份。
@@ -268,12 +267,12 @@ sudo systemctl restart feihualing && sudo systemctl reload nginx
 | 502 Bad Gateway | `systemctl status feihualing`；确认 gunicorn 监听 127.0.0.1:5000；看 journal 日志 |
 | WebSocket 连接失败（降级为轮询） | 检查 Nginx `/socket.io/` 的 Upgrade/Connection 头与 `proxy_http_version 1.1` |
 | 刷新 /games/1 等前端路由 404 | 检查 Nginx `try_files ... /index.html` |
-| 无法连接 MySQL（2003 / 1045 / 1049） | 确认 MySQL 服务已启动（Linux `mysql.service` / Windows 服务 `MySQL84`）；核对 `.env` 的 `DATABASE_URL` 主机、端口、账号、密码、库名；是否已执行 `deployment/init_mysql.sql` |
+| 无法连接 MySQL（2003 / 1045 / 1049） | 确认 MySQL 服务已启动（Linux `mysql.service` / Windows 服务 `MySQL84`）；核对 `.env` 的 `DATABASE_URL` 主机、端口、账号、密码、库名；是否已执行 `deploy/init_mysql.sql` |
 | 字符集/中文乱码或建表失败 | 确认目标库为 `utf8mb4` / `utf8mb4_unicode_ci`；连接串带 `?charset=utf8mb4` |
 | 表结构缺失或列长度不足 | 执行 `SWEEPER_ENABLED=0 .venv/bin/python -m flask --app run db upgrade` 升级表结构，或换空库后重新运行迁移脚本 |
 | 迁移脚本提示「目标库已存在数据」 | 确认已完成备份后加 `--overwrite` 重新迁移 |
 | 迁移脚本提示缺少 PyMySQL | 重新执行 `.venv/bin/pip install -r requirements.txt`（已固定 PyMySQL + cryptography） |
-| 令字库为空、随机令字报错 | 尚未导入诗词数据：执行 §4.4（旧 SQLite 数据用 `deployment/migrate_sqlite_to_mysql.py` 迁入） |
+| 令字库为空、随机令字报错 | 尚未导入诗词数据：执行 §4.4（旧 SQLite 数据用 `deploy/migrate_sqlite_to_mysql.py` 迁入） |
 | 倒计时与客户端不准 | 前端以服务器 `server_time_ms` 校准时钟偏移，确保服务器系统时间准确（NTP） |
 | 定时器线程疑似未运行 | 确认 `.env` 中 `SWEEPER_ENABLED=1`；即使延迟/停止，提交与查询接口的惰性超时检查仍会正确判定 |
 
@@ -281,8 +280,8 @@ sudo systemctl restart feihualing && sudo systemctl reload nginx
 
 ```powershell
 # 前置：安装并启动 MySQL 8（本机验证 8.4.9，服务名 MySQL84）
-# 在仓库根目录初始化 MySQL 数据库与账号（按需先修改 deployment/init_mysql.sql 的密码）
-cmd /c "mysql -u root -p < deployment\init_mysql.sql"
+# 在仓库根目录初始化 MySQL 数据库与账号（按需先修改 deploy/init_mysql.sql 的密码）
+cmd /c "mysql -u root -p < deploy\init_mysql.sql"
 
 # 后端
 cd backend
@@ -292,8 +291,8 @@ copy .env.example .env                               # 默认 DATABASE_URL 即�
 .venv\Scripts\python -m flask --app run db upgrade   # 建表（首次）
 
 # 已有旧 SQLite 数据时，在仓库根目录迁入 MySQL（全量约 1.5 分钟）
-.venv\Scripts\python ..\deployment\migrate_sqlite_to_mysql.py --dry-run
-.venv\Scripts\python ..\deployment\migrate_sqlite_to_mysql.py
+.venv\Scripts\python ..\deploy\migrate_sqlite_to_mysql.py --dry-run
+.venv\Scripts\python ..\deploy\migrate_sqlite_to_mysql.py
 
 # 全新构建诗词数据时：临时设置 SQLite 暂存库后运行采集脚本，再迁入 MySQL（见 §4.4）
 .venv\Scripts\python run.py                          # http://127.0.0.1:5000

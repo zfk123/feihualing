@@ -1,6 +1,6 @@
 # SQLite → MySQL 迁移说明
 
-本目录提供将「飞花令」从 SQLite 迁移到 MySQL 8 所需的初始化与数据迁移脚本。
+本目录（`deploy/`）除 Linux 部署模板（Gunicorn / systemd / Nginx / 生产 env 示例）外，提供将「飞花令」从 SQLite 迁移到 MySQL 8 所需的初始化与数据迁移脚本。
 应用运行期默认使用 MySQL（`mysql+pymysql://.../feihualing?charset=utf8mb4`），
 SQLite 仅保留用于自动化测试与离线诗词数据构建暂存。
 
@@ -22,7 +22,7 @@ SQLite 仅保留用于自动化测试与离线诗词数据构建暂存。
    ```
 3. 初始化数据库与账号（按需修改脚本中的密码，并使用具有建库/授权权限的账号执行）：
    ```bash
-   mysql -u root -p < deployment/init_mysql.sql
+   mysql -u root -p < deploy/init_mysql.sql
    ```
    若使用已有数据库/账号，可跳过此步，只要目标库为 `utf8mb4` 且账号有全部表操作权限。
 
@@ -35,13 +35,13 @@ SQLite 仅保留用于自动化测试与离线诗词数据构建暂存。
 cp backend/data/feihualing.db backend/data/feihualing.db.bak
 
 # 2) 预览迁移计划（只读 SQLite，不连接/修改 MySQL）
-python deployment/migrate_sqlite_to_mysql.py --dry-run
+python deploy/migrate_sqlite_to_mysql.py --dry-run
 
 # 3) 执行迁移（默认连接 mysql+pymysql://feihualing:feihualing@127.0.0.1:3306/feihualing?charset=utf8mb4）
-python deployment/migrate_sqlite_to_mysql.py
+python deploy/migrate_sqlite_to_mysql.py
 
 # 指定源文件与目标连接串
-python deployment/migrate_sqlite_to_mysql.py \
+python deploy/migrate_sqlite_to_mysql.py \
   --sqlite /opt/feihualing/backend/data/feihualing.db \
   --mysql-url "mysql+pymysql://feihualing:强密码@127.0.0.1:3306/feihualing?charset=utf8mb4"
 ```
@@ -49,8 +49,8 @@ python deployment/migrate_sqlite_to_mysql.py \
 Windows 也可直接双击/运行：
 
 ```bat
-deployment\migrate_sqlite_to_mysql.bat --dry-run
-deployment\migrate_sqlite_to_mysql.bat
+deploy\migrate_sqlite_to_mysql.bat --dry-run
+deploy\migrate_sqlite_to_mysql.bat
 ```
 
 脚本行为：
@@ -87,7 +87,7 @@ mysql -u feihualing -p feihualing -e "SELECT COUNT(*) FROM poems; SELECT COUNT(*
 ## 全新构建诗词数据时的流程
 
 `backend/scripts/` 下的数据采集/清洗脚本仍以 SQLite 作为离线暂存库（避免 500 万级索引构建直接冲击线上库），
-完整流程为：SQLite 暂存库构建 → `deployment/migrate_sqlite_to_mysql.py` 迁入 MySQL。
+完整流程为：SQLite 暂存库构建 → `deploy/migrate_sqlite_to_mysql.py` 迁入 MySQL。
 详见 `docs/DEPLOYMENT.md` §4.4。
 
 ## 常见问题

@@ -23,7 +23,7 @@
 
 - 技术栈：Python 3.11+（本机 3.12）、Flask、Flask-SQLAlchemy、Flask-Migrate、Flask-CORS、Flask-JWT-Extended、Flask-SocketIO（`async_mode='gevent'`）、MySQL 8 + PyMySQL（自动化测试与离线数据管道暂存使用 SQLite）。
 - 生产部署：`gunicorn -k gevent -w 1`（单 worker，见 §9 与 DEPLOYMENT.md）。
-- 目录：`backend/`（app/{models,routes,services,socket_events,utils,errors}、scripts/、data/、migrations/、tests/、run.py）、`frontend/`、`docs/`、`deploy/`、`deployment/`（MySQL 初始化与 SQLite → MySQL 迁移脚本）。
+- 目录：`backend/`（app/{models,routes,services,socket_events,utils,errors}、scripts/、data/、migrations/、tests/、run.py）、`frontend/`、`docs/`、`deploy/`、`deploy/`（MySQL 初始化与 SQLite → MySQL 迁移脚本）。
 
 分层职责：
 - `routes`：解析请求、参数校验（格式/类型/长度）、调用 service、统一响应。不含业务规则。
@@ -257,7 +257,7 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 
 ## 10. 数据采集管道概览
 
-详见 `docs/DATA_SOURCES.md` 与 `docs/DATA_QUALITY.md`。流程：下载原始数据（稀疏 clone，保存原样）→ 解析导入（作品 + 来源记录，幂等分批）→ 规范化（不改原文）→ 拆句（保留顺序/标点，生成 match_text）→ 令字索引（全汉字多对多）→ 质量校验（异常打标不删除）→ 导入报告（JSON + Markdown）。脚本位于 `backend/scripts/`，可重复执行。数据管道以 SQLite 作为离线暂存库（临时 `DATABASE_URL=sqlite:///...`），构建完成后通过 `deployment/migrate_sqlite_to_mysql.py` 分批迁入 MySQL 生产库。
+详见 `docs/DATA_SOURCES.md` 与 `docs/DATA_QUALITY.md`。流程：下载原始数据（稀疏 clone，保存原样）→ 解析导入（作品 + 来源记录，幂等分批）→ 规范化（不改原文）→ 拆句（保留顺序/标点，生成 match_text）→ 令字索引（全汉字多对多）→ 质量校验（异常打标不删除）→ 导入报告（JSON + Markdown）。脚本位于 `backend/scripts/`，可重复执行。数据管道以 SQLite 作为离线暂存库（临时 `DATABASE_URL=sqlite:///...`），构建完成后通过 `deploy/migrate_sqlite_to_mysql.py` 分批迁入 MySQL 生产库。
 
 ## 11. 前端架构要点
 

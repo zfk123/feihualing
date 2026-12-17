@@ -8,11 +8,11 @@
   4. 迁移完成后逐表核对源/目标行数，并校验有效提交唯一性。
 
 用法示例：
-  python deployment/migrate_sqlite_to_mysql.py --dry-run
-  python deployment/migrate_sqlite_to_mysql.py \
+  python deploy/migrate_sqlite_to_mysql.py --dry-run
+  python deploy/migrate_sqlite_to_mysql.py \
       --sqlite backend/data/feihualing.db \
       --mysql-url "mysql+pymysql://feihualing:feihualing@127.0.0.1:3306/feihualing?charset=utf8mb4"
-  python deployment/migrate_sqlite_to_mysql.py --overwrite
+  python deploy/migrate_sqlite_to_mysql.py --overwrite
 """
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ def ensure_database_exists(url) -> None:
     except pymysql.MySQLError as exc:
         raise SystemExit(
             f"错误：数据库 {url.database} 不存在且自动创建失败：{exc}\n"
-            "请先使用具有建库权限的账号执行 deployment/init_mysql.sql"
+            "请先使用具有建库权限的账号执行 deploy/init_mysql.sql"
         ) from exc
     finally:
         admin.close()

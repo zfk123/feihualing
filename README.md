@@ -25,8 +25,7 @@ feihualing/
 │   └── .env.example
 ├── frontend/                # Vue 3 前端（13 个页面）
 ├── tools/                   # 本地启动监督脚本 run_local.py（被 start.bat 调用）
-├── deploy/                  # gunicorn / systemd / Nginx / 生产 env 模板
-├── deployment/              # MySQL 初始化 SQL 与 SQLite → MySQL 迁移脚本
+├── deploy/                  # gunicorn / systemd / Nginx / 生产 env 模板与 MySQL 迁移脚本
 ├── docs/                    # ARCHITECTURE / DATABASE / API / DATA_SOURCES / DATA_QUALITY / DEPLOYMENT / TEST_REPORT
 ├── start.bat                # Windows 一键启动本地前后端（关闭窗口即停止全部服务）
 ├── readme.txt               # 项目开发任务书
@@ -39,7 +38,7 @@ feihualing/
 
 双击或在终端运行根目录的 `start.bat`：脚本会检查 MySQL 连接、初始化表结构（首次）、同时启动后端（:5000）与前端（:5173）并打印访问地址。
 **关闭该控制台窗口（或按 Ctrl+C）时，前端与后端全部服务自动停止**（Windows Job Object 保证子进程随启动器一并终止）。
-使用前需本机已启动 MySQL 8 并执行过 `deployment/init_mysql.sql`（或已配置 `backend/.env` 的 `DATABASE_URL`）。
+使用前需本机已启动 MySQL 8 并执行过 `deploy/init_mysql.sql`（或已配置 `backend/.env` 的 `DATABASE_URL`）。
 同一浏览器可打开两个标签页分别注册登录两个账号对战（登录态按标签页隔离，sessionStorage）。
 
 ### 1) 后端
@@ -51,14 +50,14 @@ python -m venv .venv
 .venv/Scripts/pip install -r requirements.txt
 cp .env.example .env                      # 可按需修改 DATABASE_URL；默认连接本地 MySQL
 
-# 初始化 MySQL：建库授权（首次，按需修改 deployment/init_mysql.sql 中的密码）
-mysql -u root -p < ../deployment/init_mysql.sql
+# 初始化 MySQL：建库授权（首次，按需修改 deploy/init_mysql.sql 中的密码）
+mysql -u root -p < ../deploy/init_mysql.sql
 # 建表（Alembic 迁移已兼容 MySQL）
 .venv/Scripts/python -m flask --app run db upgrade
 
-# 将已有 SQLite 数据迁入 MySQL（全量约 1.5 分钟；详见 deployment/README.md）
-.venv/Scripts/python ../deployment/migrate_sqlite_to_mysql.py --dry-run
-.venv/Scripts/python ../deployment/migrate_sqlite_to_mysql.py
+# 将已有 SQLite 数据迁入 MySQL（全量约 1.5 分钟；详见 deploy/README.md）
+.venv/Scripts/python ../deploy/migrate_sqlite_to_mysql.py --dry-run
+.venv/Scripts/python ../deploy/migrate_sqlite_to_mysql.py
 
 # 启动后端（gevent + Socket.IO + 后台超时扫描）
 .venv/Scripts/python run.py               # http://127.0.0.1:5000
@@ -81,7 +80,7 @@ mysql -u root -p < ../deployment/init_mysql.sql
 > # 可选：维基文库低频抽样核验（少量抽样，遵守站点限流）
 > .venv/Scripts/python scripts/verify_with_wikisource.py --limit 8
 > Remove-Item Env:DATABASE_URL
-> .venv/Scripts/python ../deployment/migrate_sqlite_to_mysql.py --overwrite
+> .venv/Scripts/python ../deploy/migrate_sqlite_to_mysql.py --overwrite
 > ```
 >
 > 数据脚本幂等可重复执行；`data/raw/` 保留原始文件不改动。Linux 下用
@@ -168,8 +167,7 @@ cd backend
 - [docs/DATA_QUALITY.md](docs/DATA_QUALITY.md) — 数据特征（繁简混存等）、清洗规则、异常统计、核验记录
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — Linux 生产部署（MySQL、Gunicorn+gevent、Nginx+WebSocket、HTTPS、systemd、日志、备份恢复）
 - [docs/TEST_REPORT.md](docs/TEST_REPORT.md) — 自动化测试、并发测试、MySQL 迁移验证、联调与浏览器验证结果、验收对照
-- `deploy/` — `gunicorn.conf.py`、`feihualing.service`、`nginx.conf`、`.env.production.example`
-- `deployment/` — MySQL 初始化 SQL、SQLite → MySQL 迁移脚本与使用说明（`deployment/README.md`）
+- `deploy/` — Gunicorn/systemd/Nginx/生产 env 模板，MySQL 初始化 SQL、SQLite → MySQL 迁移脚本与使用说明（`deploy/README.md`）
 
 ## 数据与来源说明
 

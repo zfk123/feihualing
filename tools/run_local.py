@@ -209,14 +209,14 @@ def ensure_database(backend_python: Path) -> bool:
         status, detail = check_database(backend_python)
     if status == "NO_DATABASE":
         log("[错误] MySQL 数据库不存在，请先执行初始化脚本建库授权：")
-        log("       mysql -u root -p < deployment/init_mysql.sql")
+        log("       mysql -u root -p < deploy/init_mysql.sql")
         log("       并确认 backend\\.env 中 DATABASE_URL 的库名与账号一致")
         return False
     if status == "CONNECT_FAILED":
         log("[错误] 无法连接数据库：" + str(detail or "未知错误"))
         log("       请确认 MySQL 服务已启动（Windows 服务 MySQL84 / Linux mysql.service）")
         log("       检查 backend\\.env 中 DATABASE_URL 的主机、端口、账号与密码")
-        log("       若已有 SQLite 数据，可执行 deployment\\migrate_sqlite_to_mysql.bat 迁入")
+        log("       若已有 SQLite 数据，可执行 deploy\\migrate_sqlite_to_mysql.bat 迁入")
         return False
     if status != "OK":
         log("[错误] 数据库检查失败：" + str(detail or "未知错误"))
@@ -224,7 +224,7 @@ def ensure_database(backend_python: Path) -> bool:
     poems = int(detail or 0)
     if poems == 0:
         log("[提示] 诗词库为空，游戏可登录但无法对局；可迁移旧 SQLite 数据到 MySQL：")
-        log("       deployment\\migrate_sqlite_to_mysql.bat")
+        log("       deploy\\migrate_sqlite_to_mysql.bat")
         log("       或按 docs/DEPLOYMENT.md §4.4 构建诗词数据后执行迁移脚本")
     return True
 
