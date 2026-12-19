@@ -319,6 +319,37 @@ def reset_target_tables(loader, metadata: sa.MetaData) -> None:
     print_flush("已清空目标库业务表（--overwrite）")
 
 
+def ensure_mysql_search_indexes(loader) -> None:
+    """补齐不在 SQLAlchemy 模型中定义的 MySQL 专用检索索引。
+
+    - poem_lines.ix_poem_lines_id_poem：按诗句 ID 反查作品 ID 的覆盖索引；
+    - poems.ft_poems_search：title/author/content 的 ngram 全文索引（诗词库搜索加速）。
+    """
+    with loader.cursor() as cur:
+        cur.execute("SHOW INDEX FROM `poem_lines`")
+        has_line_index = any(row[2] == "ix_poem_lines_id_poem" for row in cur.fetchall())
+        if not has_line_index:
+            started = time.perf_counter()
+            print_flush("正在创建 poem_lines 作品反查索引 ix_poem_lines_id_poem ...")
+            cur.execute(
+                "CREATE INDEX `ix_poem_lines_id_poem` ON `poem_lines` (`id`, `poem_id`)"
+            )
+            loader.commit()
+            print_flush(f"索引 ix_poem_lines_id_poem 创建完成（{time.perf_counter() - started:.1f}s）")
+
+        cur.execute("SHOW INDEX FROM `poems`")
+        has_fulltext = any(row[2] == "ft_poems_search" for row in cur.fetchall())
+        if not has_fulltext:
+            started = time.perf_counter()
+            print_flush("正在创建 poems ngram 全文索引 ft_poems_search（数据量大时需数分钟）...")
+            cur.execute(
+                "ALTER TABLE `poems` ADD FULLTEXT INDEX `ft_poems_search` "
+                "(`title`, `author`, `content`) WITH PARSER ngram"
+            )
+            loader.commit()
+            print_flush(f"索引 ft_poems_search 创建完成（{time.perf_counter() - started:.1f}s）")
+
+
 def stamp_alembic_head(engine: sa.Engine, head: str) -> None:
     with engine.begin() as conn:
         conn.execute(sa.text("DROP TABLE IF EXISTS `alembic_version`"))
@@ -515,6 +546,8 @@ def migrate(args) -> int:
         cur.execute("SET UNIQUE_CHECKS = 1")
         loader.commit()
         cur.close()
+
+        ensure_mysql_search_indexes(loader)
 
         # 逐表核对行数
         print_flush("正在校验迁移结果 ...")

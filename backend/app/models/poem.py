@@ -57,6 +57,8 @@ class PoemLine(db.Model):
     __table_args__ = (
         UniqueConstraint("poem_id", "line_index", name="uq_poem_lines_poem_index"),
         Index("ix_poem_lines_match_text", "match_text"),
+        # 覆盖索引：按诗句 ID 快速反查所属作品，加速按令字筛选作品
+        Index("ix_poem_lines_id_poem", "id", "poem_id"),
     )
 
 

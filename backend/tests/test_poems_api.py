@@ -63,6 +63,12 @@ def test_search_by_keyword(client, seeded):
     # keyword 必须是单个汉字
     resp = client.get("/api/poems/search?keyword=月亮", headers=auth(token))
     assert resp.status_code == 400 and resp.get_json()["code"] == 1000
+    # 令字库中不存在的单字返回空结果
+    body = client.get("/api/poems/search?keyword=龙", headers=auth(token)).get_json()
+    assert body["code"] == 0 and body["data"]["total"] == 0
+    # 单字诗句内容检索与按令字检索结果一致
+    body = client.get("/api/poems/search?content=月", headers=auth(token)).get_json()
+    assert body["data"]["total"] == 4
     # LIKE 通配符按字面处理
     body = client.get("/api/poems/search?title=%25", headers=auth(token)).get_json()
     assert body["data"]["total"] == 0

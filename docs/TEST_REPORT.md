@@ -1,6 +1,6 @@
 # 测试报告（TEST_REPORT）
 
-- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证；2026-12-19 补充 Poetry-1 扩充与机器人账号清理）
+- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证；2026-12-19 补充 Poetry-1 扩充、机器人账号清理与诗词库搜索修复/性能优化）
 - 测试环境：Windows 11 Pro for Workstations；Python 3.12.8；Node v26.15.0 / npm 11.21.3；
   Flask 3.1.3 / Flask-SQLAlchemy 3.1.1 / SQLAlchemy 2.1.10 / Flask-SocketIO 5.7.3 / gevent 26.9.0；
   MySQL 8.4.9 / PyMySQL 1.1.3 / cryptography 51.0.1；
@@ -90,6 +90,19 @@
 - **复用与防膨胀**：`add_bot_to_room` 优先复用空闲机器人账号，仅当无空闲时才新建；实时并发等待房间仍获得不同机器人昵称。真人离开仅剩机器人的等待房间时房间自动解散并删除成员行，机器人转为空闲。
 - **定时清理**：sweeper 按 `BOT_CLEANUP_INTERVAL_SECONDS` 周期调用 `cleanup_inactive_bots`，删除超过 `BOT_INACTIVE_TTL_SECONDS` 未活跃且无任何房间/对局/行动/错题/幂等/投稿关联的机器人账号；有历史对局的机器人账号保留以保证「游戏记录」对手信息完整。MySQL 实测清理查询（`EXISTS` + `FOR UPDATE SKIP LOCKED`）与空闲机器人复用查询均可执行，现有 30 个有历史记录的机器人账号全部保留（`removed=0`）。
 - **回归验证**：`pytest tests/ -q` → **154 passed**（新增 test_bot 3 项）；前端 `npm run build` 成功。
+
+### 诗词库搜索修复与性能优化验证（2026-12-19）
+
+- **取消自动播报**：移除诗词库页面的 `role="status"` / `aria-live` 实时播报区域及「正在搜索」「搜索完成，共找到 N 部/条结果」等文本；保留视觉加载文案「正在搜索…」。加载期间结果区仍通过 `aria-busy` 与 `inert` / `aria-hidden` 对屏幕阅读器隐藏旧列表，避免浏览未经搜索过滤的内容。
+- **无结果与竞态处理**：搜索/翻页/令字查句使用请求序号丢弃过期响应，并通过 `AbortController` 取消旧请求；无结果时保留筛选条件并显示「没有找到符合条件的作品」，失败时显示「搜索失败：...」与重试按钮，不再回退到未经搜索过滤的默认列表。
+- **检索性能优化**：
+  - 迁移 `f1a2b3c4d5e6`：`poem_lines` 新增覆盖索引 `ix_poem_lines_id_poem (id, poem_id)`；迁移 `a7b8c9d0e1f2`：MySQL `poems` 新增 ngram 全文索引 `ft_poems_search (title, author, content) WITH PARSER ngram`（SQLite 跳过）。本机 1,012,503 作品上创建全文索引约 15 分钟（2GB buffer pool 下实测）。
+  - `search_poems` MySQL 路径：长度 ≥2 的纯汉字关键词先走全文短语预过滤，再保留原 `LIKE` 条件做精确校验；单字 `content` 转按令字检索；按令字（可叠加朝代）走作品 ID 升序缓存快速路径；令字 + 文本条件先取全文候选 ID 再与令字 ID 求交集；索引缺失时自动回退原 `LIKE` 路径。
+  - `lines_by_keyword`（令字查句）：总数改走 `poem_line_keywords` 覆盖索引计数，当前页先按覆盖索引取诗句 ID 再回表取作品摘要，兼容 MySQL 不支持 `LIMIT` 子查询的限制。
+  - 前端新增请求中止与序号校验，避免慢请求覆盖最新结果。
+- **实测（MySQL 8.4.9，1,012,503 作品）**：`title=静夜思` 7.29s → 0.034~0.038s；无结果标题查询 >5s 超时 → 0.004~0.010s；`author=李白` 1.53s → 0.19s（2GB buffer pool）/0.73s（128MB）；`content=床前明月光` >5s → 0.075~0.084s；`q=王维` → 0.054~0.159s；令字查句 `lines_by_keyword("月")` 0.061s；`keyword=月` 首次 2.23s（2GB）/5.16s（默认 128MB），命中进程缓存后 0.002~0.004s；`keyword=月&dynasty=唐` 0.29s 首次/0.02s 缓存；`keyword=月&author=李白` 0.04s。结果数与原始 `LIKE` 查询一致（静夜思 12、李白 2467、王维 458、床前明月光 4；`keyword=月` 209791 部作品）。
+  - 默认 `innodb_buffer_pool_size=128MB` 下首次按令字聚合仍偏慢，部署文档已建议 ≥1GB；本次验证结束后已恢复 MySQL 默认 buffer pool 设置。
+- **回归验证**：`pytest tests/ -q` → **154 passed**；临时 SQLite 执行完整 Alembic 迁移链升级到 `a7b8c9d0e1f2` 成功（`ix_poem_lines_id_poem` 存在、全文索引按方言跳过）；前端 `npm run build` 成功。
 
 ### Poetry-1 扩充与去重验证（2026-12-18）
 

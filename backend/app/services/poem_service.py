@@ -1,10 +1,13 @@
 """诗词服务：搜索、令字查询、作品详情、精确匹配（含连续句段）、用户投稿管理与规范化支撑。"""
 import hashlib
 import secrets
+import threading
+from array import array
+from collections import OrderedDict
 from typing import Dict, List, Optional, Set, Tuple
 
 from flask import current_app
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 
 from app.errors.codes import Err
 from app.errors.exceptions import APIError
@@ -31,6 +34,131 @@ def _escape_like(term: str) -> str:
 
 def _like(term: str) -> str:
     return f"%{_escape_like(term)}%"
+
+
+def _fulltext_term(term: Optional[str]) -> bool:
+    """MySQL ngram 全文索引只适用于含两个及以上汉字的查询（默认 ngram_token_size=2）。"""
+    return bool(term) and len(term) >= 2 and all(is_hanzi(ch) for ch in term)
+
+
+def _fulltext_match_clause(terms: List[str]):
+    """构造 ngram 布尔短语查询；多个词以空格连接表示需同时出现（AND）。"""
+    phrases = []
+    for term in terms:
+        escaped = term.replace("\\", "\\\\").replace('"', '\\"')
+        phrases.append(f'"{escaped}"')
+    return text(
+        "MATCH (poems.title, poems.author, poems.content) "
+        "AGAINST (:ft_query IN BOOLEAN MODE)"
+    ).bindparams(ft_query=" ".join(phrases))
+
+
+# 按令字/朝代预先聚合的升序作品 ID 缓存（仅 MySQL 大库检索路径使用；投稿变更时清空）
+_FILTER_ID_CACHE_LIMIT = 32
+_filter_id_cache: "OrderedDict[Tuple[str, object], array]" = OrderedDict()
+_filter_id_cache_lock = threading.RLock()
+
+
+def clear_poem_search_cache() -> None:
+    with _filter_id_cache_lock:
+        _filter_id_cache.clear()
+
+
+def _cache_get_filter_ids(key: Tuple[str, object]) -> Optional[array]:
+    with _filter_id_cache_lock:
+        value = _filter_id_cache.get(key)
+        if value is not None:
+            _filter_id_cache.move_to_end(key)
+        return value
+
+
+def _cache_put_filter_ids(key: Tuple[str, object], ids: List[int]) -> array:
+    value = array("I", ids)
+    with _filter_id_cache_lock:
+        _filter_id_cache[key] = value
+        _filter_id_cache.move_to_end(key)
+        while len(_filter_id_cache) > _FILTER_ID_CACHE_LIMIT:
+            _filter_id_cache.popitem(last=False)
+    return value
+
+
+# 每个 MySQL 引擎只探测一次检索索引是否存在，便于未执行迁移的库回退旧 LIKE 路径
+_mysql_index_state: Dict[str, Dict[str, bool]] = {}
+_mysql_index_state_lock = threading.RLock()
+
+
+def _mysql_search_indexes() -> Dict[str, bool]:
+    bind = db.session.get_bind()
+    key = str(bind.engine.url) if bind is not None else ""
+    with _mysql_index_state_lock:
+        cached = _mysql_index_state.get(key)
+        if cached is not None:
+            return cached
+    state = {"fulltext": False, "line_index": False}
+    try:
+        poem_indexes = db.session.execute(text("SHOW INDEX FROM poems")).fetchall()
+        state["fulltext"] = any(row[2] == "ft_poems_search" for row in poem_indexes)
+        line_indexes = db.session.execute(text("SHOW INDEX FROM poem_lines")).fetchall()
+        state["line_index"] = any(row[2] == "ix_poem_lines_id_poem" for row in line_indexes)
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+    with _mysql_index_state_lock:
+        _mysql_index_state[key] = state
+    return state
+
+
+def _keyword_poem_ids(keyword_id: int, use_line_index: bool = True) -> array:
+    key = ("kw", keyword_id)
+    cached = _cache_get_filter_ids(key)
+    if cached is not None:
+        return cached
+    stmt = (
+        select(PoemLine.poem_id)
+        .join(PoemLineKeyword, PoemLineKeyword.poem_line_id == PoemLine.id)
+        .where(PoemLineKeyword.keyword_id == keyword_id)
+        .distinct()
+    )
+    if use_line_index:
+        stmt = stmt.with_hint(PoemLine, "FORCE INDEX (ix_poem_lines_id_poem)", "mysql")
+    rows = db.session.execute(stmt).all()
+    # 在应用层排序比 MySQL 对去重后的 20 万+ ID 做 filesort 更快
+    return _cache_put_filter_ids(key, sorted(row[0] for row in rows))
+
+
+def _dynasty_poem_ids(dynasty: str) -> array:
+    key = ("dynasty", dynasty)
+    cached = _cache_get_filter_ids(key)
+    if cached is not None:
+        return cached
+    rows = db.session.execute(
+        select(Poem.id).where(Poem.dynasty == dynasty).order_by(Poem.id)
+    ).all()
+    return _cache_put_filter_ids(key, [row[0] for row in rows])
+
+
+def _intersect_sorted_ids(left, right) -> List[int]:
+    i = j = 0
+    left_len, right_len = len(left), len(right)
+    result: List[int] = []
+    while i < left_len and j < right_len:
+        a, b = int(left[i]), int(right[j])
+        if a == b:
+            result.append(a)
+            i += 1
+            j += 1
+        elif a < b:
+            i += 1
+        else:
+            j += 1
+    return result
+
+
+def _fetch_poems_ordered(ids: List[int]) -> List[Poem]:
+    if not ids:
+        return []
+    rows = db.session.query(Poem).filter(Poem.id.in_(ids)).all()
+    by_id = {poem.id: poem for poem in rows}
+    return [by_id[poem_id] for poem_id in ids if poem_id in by_id]
 
 
 # ---------- 令字 ----------
@@ -75,23 +203,44 @@ def lines_by_keyword(character: str, page: int, page_size: int):
     kw = get_keyword(character)
     if kw is None:
         raise APIError(Err.KEYWORD_NOT_FOUND)
-    query = (
-        db.session.query(PoemLine, Poem)
-        .join(Poem, Poem.id == PoemLine.poem_id)
-        .join(PoemLineKeyword, PoemLineKeyword.poem_line_id == PoemLine.id)
+    # 总数直接走 poem_line_keywords 覆盖索引计数，避免与 poem_lines/poems 大表连接
+    total = (
+        db.session.query(func.count(PoemLineKeyword.id))
         .filter(PoemLineKeyword.keyword_id == kw.id)
+        .scalar()
+        or 0
     )
-    total = query.count()
-    rows = query.order_by(PoemLine.id).offset((page - 1) * page_size).limit(page_size).all()
+    # 先按覆盖索引取当前页诗句 ID（按 poem_line_id 有序，与诗句 ID 一致），再回表取详情
+    page_line_ids = [
+        row[0]
+        for row in db.session.execute(
+            select(PoemLineKeyword.poem_line_id)
+            .where(PoemLineKeyword.keyword_id == kw.id)
+            .order_by(PoemLineKeyword.poem_line_id)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        ).all()
+    ]
+    rows = []
+    if page_line_ids:
+        rows = (
+            db.session.query(
+                PoemLine, Poem.id, Poem.title, Poem.author, Poem.dynasty
+            )
+            .join(Poem, Poem.id == PoemLine.poem_id)
+            .filter(PoemLine.id.in_(page_line_ids))
+            .order_by(PoemLine.id)
+            .all()
+        )
     items = [
         {
             "poem_line_id": line.id,
             "line_index": line.line_index,
             "original_text": line.original_text,
             "match_text": line.match_text,
-            "poem": {"id": poem.id, "title": poem.title, "author": poem.author, "dynasty": poem.dynasty},
+            "poem": {"id": poem_id, "title": title, "author": author, "dynasty": dynasty},
         }
-        for line, poem in rows
+        for line, poem_id, title, author, dynasty in rows
     ]
     return items, total
 
@@ -150,35 +299,8 @@ def _serialize_poem_brief(poem: Poem, line_count: int, verification_status: str,
     return item
 
 
-def search_poems(q=None, title=None, author=None, dynasty=None, content=None, keyword=None,
-                 page: int = 1, page_size: int = 10, current_user_id: Optional[int] = None):
-    query = db.session.query(Poem)
-    if q:
-        like = _like(q)
-        query = query.filter(or_(
-            Poem.title.like(like, escape="\\"),
-            Poem.author.like(like, escape="\\"),
-            Poem.content.like(like, escape="\\"),
-        ))
-    if title:
-        query = query.filter(Poem.title.like(_like(title), escape="\\"))
-    if author:
-        query = query.filter(Poem.author.like(_like(author), escape="\\"))
-    if dynasty:
-        query = query.filter(Poem.dynasty == dynasty)
-    if content:
-        query = query.filter(Poem.content.like(_like(content), escape="\\"))
-    if keyword:
-        subq = (
-            select(PoemLine.poem_id)
-            .join(PoemLineKeyword, PoemLineKeyword.poem_line_id == PoemLine.id)
-            .join(Keyword, Keyword.id == PoemLineKeyword.keyword_id)
-            .where(Keyword.character == keyword)
-        )
-        query = query.filter(Poem.id.in_(subq))
-
-    total = query.count()
-    poems = query.order_by(Poem.id).offset((page - 1) * page_size).limit(page_size).all()
+def _serialize_search_results(poems: List[Poem], total: int,
+                              current_user_id: Optional[int] = None):
     ids = [p.id for p in poems]
     line_counts = {}
     if ids:
@@ -197,6 +319,115 @@ def search_poems(q=None, title=None, author=None, dynasty=None, content=None, ke
     ]
     return items, total
 
+
+def _apply_text_filters(query, q, title, author, dynasty, content_term,
+                        use_fulltext: bool):
+    """为查询追加文本/朝代过滤条件；MySQL 下同时追加 ngram 全文预过滤。"""
+    if q:
+        like = _like(q)
+        query = query.filter(or_(
+            Poem.title.like(like, escape="\\"),
+            Poem.author.like(like, escape="\\"),
+            Poem.content.like(like, escape="\\"),
+        ))
+    if title:
+        query = query.filter(Poem.title.like(_like(title), escape="\\"))
+    if author:
+        query = query.filter(Poem.author.like(_like(author), escape="\\"))
+    if dynasty:
+        query = query.filter(Poem.dynasty == dynasty)
+    if content_term:
+        query = query.filter(Poem.content.like(_like(content_term), escape="\\"))
+    fulltext_terms = []
+    if use_fulltext:
+        fulltext_terms = [
+            term for term in (q, title, author, content_term)
+            if _fulltext_term(term)
+        ]
+        if fulltext_terms:
+            # 先用 ngram 全文索引缩小候选集，再执行上面的 LIKE 条件做精确校验
+            query = query.filter(_fulltext_match_clause(fulltext_terms))
+    return query, fulltext_terms
+
+
+def _paginate_poem_ids(matched_ids, page: int, page_size: int,
+                       current_user_id: Optional[int] = None):
+    total = len(matched_ids)
+    offset = (page - 1) * page_size
+    page_ids = [int(pid) for pid in matched_ids[offset:offset + page_size]]
+    poems = _fetch_poems_ordered(page_ids)
+    return _serialize_search_results(poems, total, current_user_id)
+
+
+def search_poems(q=None, title=None, author=None, dynasty=None, content=None, keyword=None,
+                 page: int = 1, page_size: int = 10, current_user_id: Optional[int] = None):
+    bind = db.session.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    use_mysql = dialect in ("mysql", "mariadb")
+    index_state = _mysql_search_indexes() if use_mysql else {}
+    use_fulltext = bool(index_state.get("fulltext"))
+    use_line_index = bool(index_state.get("line_index"))
+
+    # 单字诗句内容检索等价于按令字检索，走令字索引避免 MEDIUMTEXT 全表 LIKE
+    keyword_char = keyword
+    content_term = content
+    if (use_mysql and not keyword_char and content_term
+            and len(content_term) == 1 and is_hanzi(content_term)):
+        keyword_char = content_term
+        content_term = None
+
+    keyword_id = None
+    if keyword_char:
+        keyword_id = (
+            db.session.query(Keyword.id).filter(Keyword.character == keyword_char).scalar()
+        )
+        if keyword_id is None:
+            return [], 0
+
+    text_filters = any((q, title, author, content_term))
+    if use_mysql and keyword_id is not None:
+        if not text_filters:
+            # 仅按令字（可叠加朝代）：用缓存的作品 ID 升序列表做分页/交集
+            keyword_ids = _keyword_poem_ids(keyword_id, use_line_index)
+            matched_ids = (
+                _intersect_sorted_ids(keyword_ids, _dynasty_poem_ids(dynasty))
+                if dynasty else keyword_ids
+            )
+            return _paginate_poem_ids(matched_ids, page, page_size, current_user_id)
+        fulltext_terms = [
+            term for term in (q, title, author, content_term)
+            if use_fulltext and _fulltext_term(term)
+        ]
+        if fulltext_terms:
+            # 令字 + 文本条件：先用全文索引取出候选作品 ID，再与令字作品 ID 求交集
+            # （不含令字 IN 子查询，避免千万级连接）
+            keyword_ids = _keyword_poem_ids(keyword_id, use_line_index)
+            candidate_query = db.session.query(Poem.id)
+            candidate_query, _ = _apply_text_filters(
+                candidate_query, q, title, author, dynasty, content_term, use_fulltext
+            )
+            candidate_ids = [row[0] for row in candidate_query.order_by(Poem.id).all()]
+            matched_ids = _intersect_sorted_ids(candidate_ids, keyword_ids)
+            return _paginate_poem_ids(matched_ids, page, page_size, current_user_id)
+
+    query = db.session.query(Poem)
+    query, _ = _apply_text_filters(
+        query, q, title, author, dynasty, content_term, use_fulltext
+    )
+    if keyword_id is not None:
+        subq = (
+            select(PoemLine.poem_id)
+            .join(PoemLineKeyword, PoemLineKeyword.poem_line_id == PoemLine.id)
+            .where(PoemLineKeyword.keyword_id == keyword_id)
+        )
+        if use_line_index:
+            # 强制走覆盖索引 (id, poem_id)，避免回表读取 poem_lines 聚簇索引
+            subq = subq.with_hint(PoemLine, "FORCE INDEX (ix_poem_lines_id_poem)", "mysql")
+        query = query.filter(Poem.id.in_(subq))
+
+    total = query.with_entities(func.count(Poem.id)).scalar() or 0
+    poems = query.order_by(Poem.id).offset((page - 1) * page_size).limit(page_size).all()
+    return _serialize_search_results(poems, total, current_user_id)
 
 def serialize_source(source: PoemSource) -> dict:
     return {
@@ -474,6 +705,7 @@ def create_poem(user: User, data: dict) -> dict:
         ))
         _add_poem_lines(poem.id, segments)
         db.session.commit()
+        clear_poem_search_cache()
         return get_poem_detail(poem.id, current_user=user)
 
 
@@ -505,6 +737,7 @@ def update_poem(user: User, poem_id: int, data: dict) -> dict:
             _add_poem_lines(poem.id, segments)
             db.session.expire(poem, ["lines"])
         db.session.commit()
+        clear_poem_search_cache()
         return get_poem_detail(poem.id, current_user=user)
 
 
@@ -516,6 +749,7 @@ def delete_poem(user: User, poem_id: int) -> None:
         db.session.expire(poem, ["lines", "sources"])
         db.session.delete(poem)
         db.session.commit()
+        clear_poem_search_cache()
 
 
 def list_my_poems(user: User, page: int = 1, page_size: int = 10):

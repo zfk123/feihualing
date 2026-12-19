@@ -41,9 +41,9 @@ export const userApi = {
 }
 
 export const poemApi = {
-  search: (params) => http.get('/poems/search', { params }),
+  search: (params, config = {}) => http.get('/poems/search', { ...config, params }),
   keywords: (params) => http.get('/poems/keywords', { params }),
-  keywordLines: (character, params) => http.get(`/poems/keyword/${encodeURIComponent(character)}`, { params }),
+  keywordLines: (character, params, config = {}) => http.get(`/poems/keyword/${encodeURIComponent(character)}`, { ...config, params }),
   detail: (id) => http.get(`/poems/${id}`),
   mine: (params) => http.get('/poems/mine', { params }),
   create: (payload) => http.post('/poems', payload),

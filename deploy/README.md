@@ -56,11 +56,11 @@ deploy\migrate_sqlite_to_mysql.bat
 脚本行为：
 
 - 自动创建不存在的目标数据库（需建库权限）；目标库已存在时复用并检查字符集必须为 `utf8mb4`。
-- 按模型元数据创建全部表（与最新 Alembic head 结构一致），包含 `game_moves.valid_text_key` 唯一索引、放宽后的 `poem_lines.match_text VARCHAR(255)`、`poems.content / normalized_content` 的 `MEDIUMTEXT`（适配整卷长文超过 64KB 的情况）与 `poem_line_keywords (keyword_id, poem_line_id)` 覆盖索引。
+- 按模型元数据创建全部表（与最新 Alembic head 结构一致），包含 `game_moves.valid_text_key` 唯一索引、放宽后的 `poem_lines.match_text VARCHAR(255)`、`poems.content / normalized_content` 的 `MEDIUMTEXT`（适配整卷长文超过 64KB 的情况）与 `poem_line_keywords (keyword_id, poem_line_id)` 覆盖索引；导入完成后自动补齐 `poem_lines.ix_poem_lines_id_poem (id, poem_id)` 覆盖索引与 `poems.ft_poems_search (title, author, content) WITH PARSER ngram` 全文索引。
 - 按外键依赖顺序迁移 `users`、`game_rooms`、`game_players`、`games`、`game_moves`、`mistakes`、`keywords`、`poems`、`poem_lines`、`poem_line_keywords`、`poem_sources`、`revoked_tokens`、`idempotency_records`、`import_runs` 共 14 张表，保留原始主键 ID，分批提交（默认每批 2000 行）。
 - 兼容旧版 SQLite 结构：源库缺少新增列（如 `avatar_filename`、`created_by_id`、`is_bot`、`valid_text_key`）时自动跳过并使用目标默认值，同时回填旧 `game_moves` 的 `valid_text_key = matched_text`。
 - 迁移后逐表核对源/目标行数、校验 `(game_id, valid_text_key)` 无重复、刷新统计信息（`ANALYZE TABLE`），并写入 `alembic_version` 为当前 head。
-- 完整数据（chinese-poetry + Poetry-1 去重合并后约 7,894 万行，其中 `poems` 1,012,503、`poem_lines` 11,376,746、`poem_sources` 1,242,361、`poem_line_keywords` 65,295,126 行）本机全量迁移耗时约 55.3 分钟（3318.6 秒）。
+- 完整数据（chinese-poetry + Poetry-1 去重合并后约 7,894 万行，其中 `poems` 1,012,503、`poem_lines` 11,376,746、`poem_sources` 1,242,361、`poem_line_keywords` 65,295,126 行）本机全量迁移耗时约 55.3 分钟（3318.6 秒）；导入完成后创建 `poem_lines.ix_poem_lines_id_poem` 与 `poems.ft_poems_search` ngram 全文索引（101 万作品、2GB buffer pool 实测约 15 分钟）。
 
 常用参数：
 
@@ -82,7 +82,7 @@ cd backend && .venv/Scripts/python run.py
 mysql -u feihualing -p feihualing -e "SELECT COUNT(*) FROM poems; SELECT COUNT(*) FROM poem_lines; SELECT * FROM alembic_version;"
 ```
 
-预期（完整诗/词/曲数据，含 Poetry-1 去重合并）：`poems=1012503`、`poem_lines=11376746`、`poem_sources=1242361`、`poem_line_keywords=65295126`、`keywords=16756`（可玩 10360）、`alembic_version=e5f6a7b8c9d0`。
+预期（完整诗/词/曲数据，含 Poetry-1 去重合并）：`poems=1012503`、`poem_lines=11376746`、`poem_sources=1242361`、`poem_line_keywords=65295126`、`keywords=16756`（可玩 10360）、`alembic_version=a7b8c9d0e1f2`。
 
 ## 全新构建诗词数据时的流程
 

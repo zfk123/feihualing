@@ -177,6 +177,16 @@ WAITING ──(房主 start，恰好2人)──▶ PLAYING ──(对局结算)�
 - 对局结束（FINISHED）：结算事务内同时删除房间与成员记录，房间不再可查询（404/2001），对局历史通过 `games.room_name` 快照保留房间名称。
 - 双开局：`UPDATE game_rooms SET status='PLAYING' WHERE id=? AND status='WAITING'` CAS；若房间已 PLAYING 且请求者为房主且有进行中对局 → 幂等返回该对局。
 
+### 4.10 诗词库检索性能优化
+
+- 后端 `poem_service.search_poems` 区分 MySQL 与 SQLite：
+  - MySQL 下，长度 ≥2 的纯汉字关键词（`q/title/author/content`）先通过 `poems` 的 ngram 全文索引 `ft_poems_search (title, author, content)` 以布尔短语模式（`"关键词"`，多词 AND）缩小候选集，再保留原有列级 `LIKE` 条件做精确校验；SQLite 测试/离线库仍走原 `LIKE` 路径，语义一致；若 MySQL 库尚未执行迁移、缺少全文/覆盖索引，则自动回退到原 `LIKE` / 普通查询路径。
+  - 按令字检索在 MySQL 下首次查询会把该令字的作品 ID 升序列表缓存到进程内（`poem_service._filter_id_cache`，LRU 32 项），后续翻页/按令字查句与叠加朝代筛选直接使用缓存/交集；用户投稿新增、修改、删除后清空缓存。
+  - 单字 `content` 检索等价转换为按令字检索；按令字筛选作品使用 `poem_line_keywords` 覆盖索引 `(keyword_id, poem_line_id)` 与 `poem_lines` 覆盖索引 `(id, poem_id)`（MySQL 强制指定）完成去重映射，未知令字直接返回空结果。
+  - 总数统计使用 `COUNT(poems.id)` 直接查询，避免额外派生表。
+- 前端诗词库：搜索、翻页或令字查句发起新请求时通过 `AbortController` 取消尚未完成的旧请求，并用请求序号丢弃过期响应，避免慢请求覆盖最新结果或回退默认列表；加载期间结果区 `aria-busy` 且对旧列表设置 `inert`/`aria-hidden`，不显示自动播报的实时状态提示。
+- 相关迁移：`f1a2b3c4d5e6`（`poem_lines` 覆盖索引）、`a7b8c9d0e1f2`（`poems` ngram 全文索引）；`deploy/migrate_sqlite_to_mysql.py` 新建 MySQL 库后会自动补齐两个索引。
+
 ### 对局 `games.status`
 
 ```
