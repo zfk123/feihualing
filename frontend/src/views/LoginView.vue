@@ -14,7 +14,7 @@
           一觞一咏亦足以畅叙幽情。”
         </blockquote>
         <ul class="aside-points">
-          <li>九万余首诗词题库</li>
+          <li>百余万首诗词题库</li>
           <li>实时对战 / 人机陪练</li>
           <li>错题本与战绩统计</li>
         </ul>
