@@ -24,7 +24,9 @@
     <main id="main-content" class="app-main">
       <router-view />
     </main>
-    <AppFooter />
+    <footer class="app-footer">
+      飞花令 · 以诗会友 · 诗词数据来自 chinese-poetry，用户投稿由投稿者维护
+    </footer>
   </div>
 </template>
 
@@ -32,7 +34,6 @@
 import { onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { SwitchButton } from '@element-plus/icons-vue'
-import AppFooter from '@/components/AppFooter.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'

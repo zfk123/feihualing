@@ -1,6 +1,6 @@
 # 测试报告（TEST_REPORT）
 
-- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证；2026-12-19 补充 Poetry-1 扩充、机器人账号清理与页脚来源说明）
+- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证；2026-12-19 补充 Poetry-1 扩充与机器人账号清理）
 - 测试环境：Windows 11 Pro for Workstations；Python 3.12.8；Node v26.15.0 / npm 11.21.3；
   Flask 3.1.3 / Flask-SQLAlchemy 3.1.1 / SQLAlchemy 2.1.10 / Flask-SocketIO 5.7.3 / gevent 26.9.0；
   MySQL 8.4.9 / PyMySQL 1.1.3 / cryptography 51.0.1；
@@ -85,11 +85,10 @@
   - 验证后清理测试用户，MySQL 恢复业务基线（users=89、games=80、game_moves=128、mistakes=16、idempotency_records=180、rooms=0）；
   - `pytest tests/ -q` 全量 **154 passed**。
 
-### 机器人账号清理与页脚来源说明验证（2026-12-19）
+### 机器人账号清理验证（2026-12-19）
 
 - **复用与防膨胀**：`add_bot_to_room` 优先复用空闲机器人账号，仅当无空闲时才新建；实时并发等待房间仍获得不同机器人昵称。真人离开仅剩机器人的等待房间时房间自动解散并删除成员行，机器人转为空闲。
 - **定时清理**：sweeper 按 `BOT_CLEANUP_INTERVAL_SECONDS` 周期调用 `cleanup_inactive_bots`，删除超过 `BOT_INACTIVE_TTL_SECONDS` 未活跃且无任何房间/对局/行动/错题/幂等/投稿关联的机器人账号；有历史对局的机器人账号保留以保证「游戏记录」对手信息完整。MySQL 实测清理查询（`EXISTS` + `FOR UPDATE SKIP LOCKED`）与空闲机器人复用查询均可执行，现有 30 个有历史记录的机器人账号全部保留（`removed=0`）。
-- **页脚说明**：新增共享组件 `AppFooter.vue`，主布局全部业务页面以及登录/注册页面底部展示「诗词数据来自 chinese-poetry，最近一次扩充题库来源：xu-520/Poetry-1（GitHub，已去重合并）」并可点击跳转仓库。
 - **回归验证**：`pytest tests/ -q` → **154 passed**（新增 test_bot 3 项）；前端 `npm run build` 成功。
 
 ### Poetry-1 扩充与去重验证（2026-12-18）

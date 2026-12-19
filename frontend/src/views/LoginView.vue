@@ -14,7 +14,7 @@
           一觞一咏亦足以畅叙幽情。”
         </blockquote>
         <ul class="aside-points">
-          <li>百余万首诗词题库</li>
+          <li>九万余首诗词题库</li>
           <li>实时对战 / 人机陪练</li>
           <li>错题本与战绩统计</li>
         </ul>
@@ -53,7 +53,6 @@
         </div>
       </div>
     </div>
-    <AppFooter />
   </div>
 </template>
 
@@ -62,7 +61,6 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Lock, User } from '@element-plus/icons-vue'
-import AppFooter from '@/components/AppFooter.vue'
 import logoUrl from '@/assets/logo.svg'
 import { useAuthStore } from '@/stores/auth'
 
