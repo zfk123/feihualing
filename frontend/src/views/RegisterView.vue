@@ -63,6 +63,7 @@
         </div>
       </div>
     </div>
+    <AppFooter />
   </div>
 </template>
 
@@ -71,6 +72,7 @@ import { reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Lock, User } from '@element-plus/icons-vue'
+import AppFooter from '@/components/AppFooter.vue'
 import logoUrl from '@/assets/logo.svg'
 import { useAuthStore } from '@/stores/auth'
 

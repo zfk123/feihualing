@@ -531,6 +531,14 @@ a:hover {
   padding: 28px 18px;
 }
 
+.auth-page .app-footer {
+  width: 100%;
+  margin-top: 4px;
+  padding: 0 16px;
+  border-top: none;
+  background: transparent;
+}
+
 .auth-shell {
   width: 100%;
   max-width: 860px;

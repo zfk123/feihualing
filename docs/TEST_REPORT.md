@@ -1,17 +1,17 @@
 # 测试报告（TEST_REPORT）
 
-- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证）
+- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证；2026-12-19 补充 Poetry-1 扩充、机器人账号清理与页脚来源说明）
 - 测试环境：Windows 11 Pro for Workstations；Python 3.12.8；Node v26.15.0 / npm 11.21.3；
   Flask 3.1.3 / Flask-SQLAlchemy 3.1.1 / SQLAlchemy 2.1.10 / Flask-SocketIO 5.7.3 / gevent 26.9.0；
   MySQL 8.4.9 / PyMySQL 1.1.3 / cryptography 51.0.1；
   Vue 3.5 / Vite 8.4.4 / Element Plus 2.14 / Pinia 4.1 / Vue Router 5.7 / axios 1.7.9 / socket.io-client 4.8；
-  测试数据库：每测试独立临时 SQLite 文件；运行期与真实数据联调：MySQL 8 `feihualing` 库（数据由 `backend/data/feihualing.db` 迁移，91,002 部作品）。
+  测试数据库：每测试独立临时 SQLite 文件；运行期与真实数据联调：MySQL 8 `feihualing` 库（数据由 `backend/data/feihualing.db` 迁移，最终 1,012,503 部作品、11,376,746 条诗句）。
 
 ## 1. 自动化测试（pytest）
 
 命令：`cd backend && .venv/Scripts/python.exe -m pytest tests/ -q`
 
-**结果：151 passed, 0 failed**
+**结果：154 passed, 0 failed**
 
 | 测试文件 | 用例数 | 覆盖内容 |
 |---|---|---|
@@ -29,7 +29,7 @@
 | test_manage_users.py | 4 | 用户管理脚本：添加用户校验与哈希密码登录、查询与列表格式化（用户名/ID 查找）、修改密码递增 token_version 且旧 Token 失效、删除无关联用户；删除有关联数据用户（级联清理对局/行动/错题/等待房间，保留投稿诗词并解除归属，不影响其他用户）；向导交互全流程（添加→列表→改密→确认删除→无效菜单→退出）；取消删除与未找到用户提示 |
 | test_sockets.py | 9 | 无效/吊销 Token 拒绝连接、连接即推 state_sync、房间/对局事件全链路（game_started → poem_submitted/turn_changed/countdown_update → poem_rejected/game_finished）、resign/timeout 事件广播、join_room 权限（非成员 action_error）与快照、leave_room 停止推送、**重连收到进行中对局快照与倒计时**、同一用户多连接均能收到事件 |
 | test_room_lifecycle.py | 4 | 房主离开→房主自动移交（新房主获得房主权限、前房主失权）；访客离开后房主离开→房间自动解散并删除（DB 无房间/成员行，GET 404/2001）；断线宽限清理尊重在线连接（有连接不清理/无连接移出/房主断线解散删除/重复调用 False）；真实 Socket 断开→宽限期后自动离开→双方都断开→房间记录删除 |
-| test_bot.py | 13 | 邀请机器人入座（随机风雅昵称/机器人标识/幂等不重复）；权限与状态（非房主 403、不存在 404、满员 2002、已开局 2003、未登录 401）；昵称唯一且来自名号池；人类先手→提交→机器人自动选句有效作答→轮回人类；机器人先手自动落子；非机器人回合/已结束不动作；多轮无重复应战→候选耗尽后主动认输(RESIGNED)；调度钩子仅在机器人回合触发；**真实计时器自动落子**（人类提交后与机器人先手开局两条调度路径）；**选句避免 □ 等念白/校勘标记行并排除超长候选（MAX_SUBMIT_HANZI/MAX_SUBMIT_RAW_CHARS）**；**候选全部超限时主动认输**；**校验失败（超长文本）自动排除并换句重试（最多 3 次）** |
+| test_bot.py | 16 | 邀请机器人入座（随机风雅昵称/机器人标识/幂等不重复）；权限与状态（非房主 403、不存在 404、满员 2002、已开局 2003、未登录 401）；昵称唯一且来自名号池；人类先手→提交→机器人自动选句有效作答→轮回人类；机器人先手自动落子；非机器人回合/已结束不动作；多轮无重复应战→候选耗尽后主动认输(RESIGNED)；调度钩子仅在机器人回合触发；**真实计时器自动落子**（人类提交后与机器人先手开局两条调度路径）；**选句避免 □ 等念白/校勘标记行并排除超长候选（MAX_SUBMIT_HANZI/MAX_SUBMIT_RAW_CHARS）**；**候选全部超限时主动认输**；**校验失败（超长文本）自动排除并换句重试（最多 3 次）**；**空闲机器人账号复用与真人离开后仅剩机器人房间自动解散**；**定时清理仅删除超期无关联孤儿机器人、保护等待/对局/历史战绩关联账号、保留未超期账号并支持批量上限** |
 | test_concurrency.py | 9 | 见下表（真实线程 + Barrier 并发） |
 
 ### 并发测试明细（test_concurrency.py，9 项全过）
@@ -67,18 +67,58 @@
   - 后端 `run.py` 默认连接 MySQL 启动，执行 `tests/e2e_two_players.py` 全部通过（exit 0）：双账号注册登录、Socket.IO、建房/加入/开局、真实诗句有效提交与判重、KEYWORD_MISSING 错题、随机令字、放弃、真实 30 秒超时 sweeper、历史/统计/诗词库检索与来源核验、人机对战机器人自动应战、登出 Token 失效；
   - `tools/run_local.py` 数据库检查返回 `OK`（`poems=91002`）；
   - `scripts/manage_users.py` 在 MySQL 上删除测试用户并级联清理对局/行动/错题/幂等记录正常，删除后数据恢复迁移基线（users=89、games=80、moves=128、mistakes=16、idempotency_records=180）。
-- **SQLite 兼容回归**：`pytest tests/ -q` 仍为 **151 passed**（每测试独立临时 SQLite 文件，测试通过 `SQLALCHEMY_DATABASE_URI` 覆盖为 SQLite，验证模型与业务逻辑对方言兼容）。
+- **SQLite 兼容回归**：`pytest tests/ -q` 仍为 **154 passed**（每测试独立临时 SQLite 文件，测试通过 `SQLALCHEMY_DATABASE_URI` 覆盖为 SQLite，验证模型与业务逻辑对方言兼容）。
+
+### 全量诗词（诗/词/曲）扩充与迁移验证（2026-12-18）
+
+- **范围**：补齐 chinese-poetry 仓库全部诗、词、曲数据（1,256 个数据文件：全唐诗、唐诗三百首、全宋诗 255 文件、唐诗补录、御定全唐詩 900 卷、水墨唐诗、全宋词、宋词三百首、花间集、南唐二主词、元曲、诗经、楚辞、曹操诗集、纳兰性德）；按用户要求剔除蒙学（含千字文/三字经/古文观止等）、四书五经、论语、幽梦影等非诗、词、曲文集。
+- **数据结果（chinese-poetry 范围调整后、Poetry-1 导入前）**：原始记录 389,087 → 入库 385,611 部作品、389,077 条来源记录、3,587,538 条诗句、14,167 位作者、14,017 个汉字（可玩令字 8,394）、20,507,075 条诗句↔汉字关联；异常 363 部；导入失败 0。文体分布：诗 352,277、词 21,915、曲 11,049、诗经 305、楚辞 65。后续 Poetry-1 合并后的最终题库数据见下文“Poetry-1 扩充与去重验证”。
+- **范围清理**：从 SQLite 与 MySQL 同步移除 1,025 部非诗/词/曲作品（蒙学 770、四书五经 16、论语 20、幽梦影 219）及其 57,384 条诗句、270,776 条关联、1,098 条来源记录，并重建令字索引与统计；验证表 `poems` 中已无上述数据集来源记录。
+- **MySQL 兼容性补充**：
+  - 全量诗词中整卷长文最长 25,468 字符（UTF-8 约 7.2 万字节）超过 MySQL TEXT 64KB 上限，模型与迁移 `d4e5f6a7b8c9` 将 `poems.content` / `normalized_content` 放宽为 `MEDIUMTEXT`（SQLite 仍为 TEXT）；
+  - 20.5M 关联表下机器人原 `ORDER BY RAND()` 选句耗时约 17 秒导致 E2E 等待超时：新增迁移 `e5f6a7b8c9d0` 将 `poem_line_keywords` 索引扩展为覆盖索引 `(keyword_id, poem_line_id)`，并将机器人选句改为覆盖索引随机偏移抽样（MySQL 路径；SQLite 回溯查询保留），抽样后单次选句降至毫秒级，E2E 人机对战通过；
+  - Alembic 全链（至 `e5f6a7b8c9d0`）在全新 SQLite 与全新 MySQL 空库均验证通过。
+- **MySQL 全量迁移**：迁移脚本完整迁移 14 张表、25,214,613 行（含随后剔除的非诗/词/曲数据），逐表校验一致并写入 `alembic_version`，用时 653.4 秒；按诗/词/曲范围清理后最终 MySQL 数据与 SQLite 一致：`poems=385,611`、`poem_lines=3,587,538`、`poem_sources=389,077`、`keywords=14,017`（可玩 8,394）、`poem_line_keywords=20,507,075`、`import_runs=37`、`alembic_version=e5f6a7b8c9d0`。
+- **运行期联调（最终 MySQL 数据）**：
+  - `tests/e2e_two_players.py` 全部通过（exit 0），含真实 30 秒超时、随机令字与人机对战（机器人自动应战成功）；
+  - 新增数据对局冒烟：使用《全宋诗》首篇宋太祖《日詩》诗句「逐却殘星趕却月。」在自定义令字「月」对局中提交，判定有效且返回作品《日詩》/宋太祖；《幽梦影》《论语》《千字文》等已无对应作品记录；
+  - 验证后清理测试用户，MySQL 恢复业务基线（users=89、games=80、game_moves=128、mistakes=16、idempotency_records=180、rooms=0）；
+  - `pytest tests/ -q` 全量 **154 passed**。
+
+### 机器人账号清理与页脚来源说明验证（2026-12-19）
+
+- **复用与防膨胀**：`add_bot_to_room` 优先复用空闲机器人账号，仅当无空闲时才新建；实时并发等待房间仍获得不同机器人昵称。真人离开仅剩机器人的等待房间时房间自动解散并删除成员行，机器人转为空闲。
+- **定时清理**：sweeper 按 `BOT_CLEANUP_INTERVAL_SECONDS` 周期调用 `cleanup_inactive_bots`，删除超过 `BOT_INACTIVE_TTL_SECONDS` 未活跃且无任何房间/对局/行动/错题/幂等/投稿关联的机器人账号；有历史对局的机器人账号保留以保证「游戏记录」对手信息完整。MySQL 实测清理查询（`EXISTS` + `FOR UPDATE SKIP LOCKED`）与空闲机器人复用查询均可执行，现有 30 个有历史记录的机器人账号全部保留（`removed=0`）。
+- **页脚说明**：新增共享组件 `AppFooter.vue`，主布局全部业务页面以及登录/注册页面底部展示「诗词数据来自 chinese-poetry，最近一次扩充题库来源：xu-520/Poetry-1（GitHub，已去重合并）」并可点击跳转仓库。
+- **回归验证**：`pytest tests/ -q` → **154 passed**（新增 test_bot 3 项）；前端 `npm run build` 成功。
+
+### Poetry-1 扩充与去重验证（2026-12-18）
+
+- **数据源**：xu-520/Poetry-1 @ `0039c6937cd4bfcf16293521eb9fc2a890d6bd3b`（MIT；34 个 UTF-8 BOM CSV，列：题目/朝代/作者/内容，另含 `cipai_2.txt` 词牌表），浅克隆到 `backend/data/raw/poetry-1/` 并生成 `data/raw/poetry1_manifest.json`。
+- **去重方法**：以 OpenCC t2s 简繁归一后的纯汉字正文指纹（`extract_hanzi` → `t2s`）作为正文去重键，辅以规范化 `(题目, 作者, 正文)` 三元组选择归并目标；与现有题库重复时为既有作品追加 `Poetry-1` 来源记录而不新增作品；数据集内部按正文指纹去重并补来源；上游损坏行（CSV 引号/换行导致内容为空）跳过不导入。
+- **导入结果**：原始 853,389 行，损坏跳过 7 行，与现有题库重复 226,388 行（规范化三元组完全一致 122,571 行 + 仅正文相同 103,817 行），Poetry-1 内部重复 102 行，新增作品 **626,892 部**（诗 557,951、词 62,178、曲 6,770），新增来源记录 **853,284 条**，失败 0；导入耗时 173.9 秒（含为 385,611 部既有作品构建简繁归一索引）。
+- **合并后题库（最终）**：
+  - `poems` 1,012,503（诗 910,219、词 84,095、曲 17,819、诗经 305、楚辞 65）
+  - `poem_lines` 11,376,746；含诗句作品 1,012,153；作者 33,891
+  - `poem_sources` 1,242,361（chinese-poetry 389,067 + Poetry-1 853,284 + wikisource 10）
+  - `keywords` 16,756（可玩令字 ≥20 句：10,360）；`poem_line_keywords` 65,295,126
+  - 异常作品 365（原文为空 170、标题为空 15、标题为空且无法拆分 154、无法拆分 26）；`match_text` 非汉字/为空 0；诗句长度 min=1 / max=123 / avg=5.81
+  - 质量报告：`backend/data/reports/import_report_20261219_052150.{json,md}`、`validation_report_20261218_154345.json`
+- **MySQL 全量迁移**：迁移脚本完整迁移 14 张表、78,944,037 行（`poems` 1,012,503、`poem_lines` 11,376,746、`poem_sources` 1,242,361、`keywords` 16,756、`poem_line_keywords` 65,295,126），逐表校验一致并写入 `alembic_version=e5f6a7b8c9d0`，用时 3318.6 秒（约 55.3 分钟；本机 MySQL 8.4.9，迁移期间临时调大 buffer pool 加速，迁移结束服务恢复默认配置）；最终 MySQL 与 SQLite 数据逐项一致。
+- **运行期联调**：后端连接最终 MySQL 数据执行 `tests/e2e_two_players.py` 全部通过（exit 0，含真实 30 秒超时、随机令字与人机对战，机器人自动应战成功）；Poetry-1 冒烟：在自定义令字「月」对局中提交新增作品陈高《新岁忆曾子白》诗句「经月愁闻雨，」判定有效（返回作品《新岁忆曾子白》/陈高），按标题检索到该作品；既有作品 id=2《帝京篇十首 二》验证同时保留 `chinese-poetry` 与 `Poetry-1` 来源记录；测试后清理测试用户并恢复业务基线（users=89、games=80、game_moves=128、mistakes=16、idempotency_records=180、rooms=0）。
+- **自动化测试**：`pytest tests/ -q` → **154 passed**。
 
 ## 2. 数据管道验证
 
-- 下载：稀疏检出 chinese-poetry @ `b8594f81a89752241442f2ce267d6f66f96704ee`，99 个数据文件原样保存（manifest 记录 commit/URL/时间）。
-- 导入（`import_poetry.py` 首次）：原始记录 91,559 → 入库作品 91,002（重复合并 557）、来源记录 91,546、异常标记 315、失败 0。
-- 规范化/拆句：`normalize_poems.py` 90,855 条；`split_poem_lines.py` 生成诗句 974,405 条；无法拆分 176 部（ANOMALY 标记，不删除）。
-- 令字索引：`build_keyword_index.py` 汉字 11,693 个，其中可玩令字（≥20 句）6,191 个，诗句↔汉字关联 5,314,770 条。
-- **幂等重跑验证**：再次执行 `import_poetry.py` → `inserted_poems=0, existing_poems=91559, duplicate_records=0, failures=0`，无重复数据与来源记录。
-- 质量检查（`validate_poetry.py`）：match_text 非汉字/为空 = 0；同文不同出处组 760；同题同作者多版本组 4,795；异常 337（原文为空 147、标题为空 14、标题为空且无法拆分 154、无法拆分 22）。
-- 来源核验：chinese-poetry 全部 91,546 条 `UNVERIFIED`；维基文库媒体 API 抽样 10 部 → VERIFIED 4 条 / DISPUTED 6 条（含 revid 与说明，见 DATA_QUALITY.md）。
-- 导入报告：`backend/data/reports/import_report_20261216_062129.{json,md}`、`validation_report_20261216_061753.json`。
+- 下载：稀疏检出 chinese-poetry @ `b8594f81a89752241442f2ce267d6f66f96704ee`，1,256 个数据文件原样保存（覆盖全唐诗、全宋诗、全宋词、唐诗三百首、宋词三百首、御定全唐詩、五代诗词、元曲、诗经、楚辞、曹操诗集、纳兰性德、水墨唐诗等诗、词、曲数据；不含蒙学/四书五经/论语/幽梦影等非诗、词、曲文集；manifest 记录 commit/URL/时间/大小）。
+- 导入（`import_poetry.py` 全量诗、词、曲）：原始记录 389,087 → 入库作品 385,611（同数据集重复 596 条 + 与既有作品同文合并 2,880 条）、来源记录 389,077（chinese-poetry 389,067 + wikisource 10）、异常标记 363 部、失败 0。
+- 规范化/拆句：全量规范化新增 295,611 条（清理非诗词作品前）；`split_poem_lines.py` 全量生成诗句 3,587,538 条（含诗句作品 385,263 部）；无法拆分 178 部（154 部标题为空残片 + 24 部有正文但无汉字诗句，ANOMALY 标记保留、不删除）。
+- 令字索引：`build_keyword_index.py` 汉字 14,017 个，其中可玩令字（≥20 句）8,394 个，诗句↔汉字关联 20,507,075 条。
+- **幂等重跑验证**：重复执行导入脚本时既有作品命中 `(title, author, content_hash)` 唯一键不重复入库（历史全量重跑 `inserted_poems=0` 已通过）；新增数据集解析失败数为 0。
+- 质量检查（`validate_poetry.py`）：match_text 非汉字/为空 = 0；同文不同出处组 2,931；同题同作者多版本组 33,721；异常 363（原文为空 170、标题为空 15、标题为空且无法拆分 154、无法拆分 24）；诗句长度 min=1 / max=123 / avg=5.79，<2 字 4,399 条、>30 字 183 条。
+- 来源核验：chinese-poetry 全部 389,067 条 `UNVERIFIED`；维基文库媒体 API 抽样 10 部 → VERIFIED 4 条 / DISPUTED 6 条（含 revid 与说明，见 DATA_QUALITY.md）。
+- 导入报告（最终合并报告）：`backend/data/reports/import_report_20261219_052150.{json,md}`、`validation_report_20261218_154345.json`。
+- Poetry-1 导入（`import_poetry1.py`）：853,389 行 → 损坏跳过 7、已有重复 226,388、内部重复 102、新增作品 626,892、来源 +853,284、失败 0（详见上文 Poetry-1 扩充与去重验证）。合并后最终题库 1,012,503 部作品、11,376,746 条诗句、65,295,126 条关联。
 
 ## 3. 联调验证（真实数据 + 真实服务）
 
@@ -158,15 +198,16 @@
 | 19 | WebSocket 实时同步 | ✅ | test_sockets 9 项 / e2e / UI 步骤 4、5 |
 | 20 | 结束后查看完整对战记录 | ✅ | test_game_detail_and_history / 结果页 |
 | 21 | 诗词库可追溯来源 | ✅ | poem_sources 全字段 + 详情接口/页面 + wikisource 抽样 |
-| 22 | 数据采集可重复执行且避免重复导入 | ✅ | 幂等重跑验证（inserted 0 / existing 91559） |
-| 23 | 通过自动化测试 | ✅ | 151 passed + MySQL 迁移/E2E 验证 + e2e + 浏览器验证（3 个脚本） |
-| 24 | 可在 Linux 部署 | ✅ | deploy/ + deploy/ 模板与脚本 + docs/DEPLOYMENT.md（本机以开发模式 + MySQL 验证） |
+| 22 | 数据采集可重复执行且避免重复导入 | ✅ | 幂等重跑验证（inserted 0 / existing 91559）+ 全量诗/词/曲导入 1,256 文件/389,087 记录失败 0 + Poetry-1 去重导入（合并既有重复 226,388/内部重复 102，新增 626,892） |
+| 23 | 通过自动化测试 | ✅ | 154 passed + MySQL 迁移/E2E 验证 + e2e + 浏览器验证（3 个脚本） |
+| 24 | 可在 Linux 部署 | ✅ | deploy/ 模板与迁移脚本 + docs/DEPLOYMENT.md（本机以开发模式 + MySQL 验证） |
 
 ## 5. 已知限制与说明
 
 - `PLAYER_DISCONNECTED` 仅保留枚举值，断线判负规则未启用（按任务书"仅在明确启用后使用"）；断线由回合超时兜底，重连自动同步快照。
 - 部署形态为单进程（gunicorn gevent workers=1，因 `user_sids`、分段锁、sweeper 为进程内状态）；数据库已迁移至 MySQL 8，多进程演进（Redis message_queue / 共享状态）路径见 ARCHITECTURE.md §9、DATABASE.md §3。
-- 诗词数据按来源原样入库：`全唐诗`/`唐诗三百首` 为繁体字、`宋词` 等为简体字，不做繁简转换（例如全唐诗《静夜思》为"牀前看月光…舉頭望山月"版本），匹配须与库中原文完全一致。
+- 诗词数据按来源原样入库：`全唐诗`/`唐诗三百首`/`全宋诗`/`御定全唐詩` 为繁体字、`宋词`/`元曲` 等为简体字，不做繁简转换（例如全唐诗《静夜思》为"牀前看月光…舉頭望山月"版本），匹配须与库中原文完全一致。
+- 题库范围限定为诗、词、曲（含诗经、楚辞）：蒙学（三字经/千字文/弟子规/古文观止等）、四书五经、论语、幽梦影等非诗、词、曲文集已从题库中排除。
 - 前端依赖 `axios@1.7.9`：本机 npm 安全防火墙（OpenSSF 恶意包库）拦截了最新版 axios，已固定使用稳定的 1.7.9（功能满足需求）。
 - 随机令字在可玩令字（≥20 句）中均匀抽取，可能抽到高频虚字（如"不"）或较冷门字，属规则容许范围。
 - 浏览器验证使用无头 Edge + CDP 驱动（环境未连接 Chrome 扩展），真实页面交互与截图见 `backend/data/screenshots/`。

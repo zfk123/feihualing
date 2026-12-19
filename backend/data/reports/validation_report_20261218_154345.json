@@ -1,0 +1,101 @@
+{
+  "generated_at": "2026-12-18T15:42:37",
+  "poems_total": 1012503,
+  "poems_empty_content": 170,
+  "poems_without_lines": 180,
+  "authors_total": 33891,
+  "authors_anonymous": 643,
+  "anomaly_total": 365,
+  "anomaly_by_note": [
+    {
+      "note": "原文为空",
+      "count": 170
+    },
+    {
+      "note": "标题为空; 无法拆分诗句",
+      "count": 154
+    },
+    {
+      "note": "无法拆分诗句",
+      "count": 26
+    },
+    {
+      "note": "标题为空",
+      "count": 15
+    }
+  ],
+  "duplicate_exact_groups": 2931,
+  "duplicate_title_author_groups": 46471,
+  "duplicate_title_author_samples": [
+    {
+      "title": "失调名",
+      "author": "无名氏",
+      "count": 232
+    },
+    {
+      "title": "前腔",
+      "author": "柯丹邱《荆钗记》",
+      "count": 135
+    },
+    {
+      "title": "前腔",
+      "author": "高明《蔡伯喈琵琶记》",
+      "count": 130
+    },
+    {
+      "title": "句",
+      "author": "無名氏",
+      "count": 117
+    },
+    {
+      "title": "同前",
+      "author": "无名氏《张协状元》",
+      "count": 116
+    },
+    {
+      "title": "前腔",
+      "author": "徐田臣《杀狗记》",
+      "count": 115
+    },
+    {
+      "title": "望江南",
+      "author": "卢前",
+      "count": 100
+    },
+    {
+      "title": "海音诗",
+      "author": "刘家谋",
+      "count": 100
+    },
+    {
+      "title": "前腔",
+      "author": "施惠《幽闺记》",
+      "count": 85
+    },
+    {
+      "title": "导引",
+      "author": "无名氏",
+      "count": 84
+    }
+  ],
+  "lines_total": 11376746,
+  "lines_non_hanzi_or_empty": 0,
+  "lines_non_hanzi_samples": [],
+  "line_length": {
+    "min": 1,
+    "max": 123,
+    "avg": 5.81,
+    "shorter_than_2": 8760,
+    "longer_than_30": 183
+  },
+  "keywords_total": 16756,
+  "keywords_playable": 10360,
+  "poem_line_keywords_total": 65295126,
+  "source_verification": {
+    "DISPUTED": 6,
+    "UNVERIFIED": 1242351,
+    "VERIFIED": 4
+  },
+  "sources_total": 1242361,
+  "poems_with_verified_source": 4
+}

@@ -12,6 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from scripts._common import (
+    POETRY1_MANIFEST_PATH,
     PROCESSED_DIR,
     REPORTS_DIR,
     connect_sqlite,
@@ -21,9 +22,19 @@ from scripts._common import (
 )
 
 
+def _load_poetry1_manifest() -> dict:
+    if not POETRY1_MANIFEST_PATH.exists():
+        return {}
+    try:
+        return json.loads(POETRY1_MANIFEST_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
 def collect_report(app, conn) -> dict:
     cur = conn.cursor()
     manifest = load_manifest() or {}
+    poetry1_manifest = _load_poetry1_manifest()
 
     runs = {}
     for (rid, dataset, version, status, started, finished, stats_json) in cur.execute(
@@ -46,6 +57,7 @@ def collect_report(app, conn) -> dict:
     duplicates_total = 0
     failures_total = 0
     failed_runs = 0
+    malformed_total = 0
     for dataset, items in runs.items():
         done = [r for r in items if r["status"] == "DONE"]
         primary = next((r for r in done if r["stats"].get("inserted_poems", 0) > 0), None) or (done[0] if done else None)
@@ -54,6 +66,7 @@ def collect_report(app, conn) -> dict:
         raw_records_total += stats.get("raw_records", 0)
         duplicates_total += stats.get("duplicate_records", 0)
         failures_total += stats.get("failures", 0)
+        malformed_total += stats.get("skipped_malformed", 0)
         dataset_rows.append({
             "dataset": dataset,
             "dataset_key": stats.get("dataset_key"),
@@ -63,6 +76,7 @@ def collect_report(app, conn) -> dict:
             "inserted_poems": stats.get("inserted_poems", 0),
             "existing_poems": stats.get("existing_poems", 0),
             "duplicate_records": stats.get("duplicate_records", 0),
+            "skipped_malformed": stats.get("skipped_malformed", 0),
             "anomalies": stats.get("anomalies", 0),
             "sources_inserted": stats.get("sources_inserted", 0),
             "failures": stats.get("failures", 0),
@@ -121,17 +135,33 @@ def collect_report(app, conn) -> dict:
         except (json.JSONDecodeError, OSError):
             validation_summary = None
 
+    data_source = {
+        "source_name": manifest.get("source_name", "chinese-poetry"),
+        "repo_url": manifest.get("repo_url"),
+        "commit": manifest.get("commit"),
+        "fetched_at": manifest.get("fetched_at"),
+        "license": manifest.get("license"),
+        "raw_file_count": manifest.get("file_count", 0),
+    }
+    data_sources = [data_source]
+    if poetry1_manifest:
+        data_sources.append({
+            "source_name": poetry1_manifest.get("source_name", "Poetry-1"),
+            "repo_url": poetry1_manifest.get("repo_url"),
+            "commit": poetry1_manifest.get("commit"),
+            "fetched_at": poetry1_manifest.get("fetched_at"),
+            "license": poetry1_manifest.get("license"),
+            "raw_file_count": poetry1_manifest.get("file_count", 0),
+        })
+    raw_files_count = manifest.get("file_count", 0) + poetry1_manifest.get("file_count", 0)
+
     return {
         "generated_at": now_utc_naive().isoformat(timespec="seconds"),
-        "data_source": {
-            "source_name": manifest.get("source_name", "chinese-poetry"),
-            "repo_url": manifest.get("repo_url"),
-            "commit": manifest.get("commit"),
-            "fetched_at": manifest.get("fetched_at"),
-            "license": manifest.get("license"),
-        },
-        "raw_files_count": manifest.get("file_count", 0),
+        "data_source": data_source,
+        "data_sources": data_sources,
+        "raw_files_count": raw_files_count,
         "raw_records_total": raw_records_total,
+        "skipped_malformed_total": malformed_total,
         "excluded_files": manifest.get("excluded", []),
         "cleaned": {
             "poems_total": poems_total,
@@ -165,11 +195,13 @@ def render_markdown(report: dict) -> str:
     lines.append("# 诗词数据导入报告")
     lines.append("")
     lines.append(f"- 生成时间：{report['generated_at']}")
-    src = report["data_source"]
-    lines.append(f"- 数据来源：{src['source_name']}（{src['repo_url']}）")
-    lines.append(f"- 数据版本（commit）：`{src['commit']}`")
-    lines.append(f"- 数据获取时间：{src['fetched_at']}")
-    lines.append(f"- 来源许可：{src['license']}（仅覆盖仓库整理成果，不覆盖上游文本）")
+    sources = report.get("data_sources") or [report["data_source"]]
+    for idx, src in enumerate(sources, start=1):
+        prefix = "数据来源" if len(sources) == 1 else f"数据来源 {idx}"
+        lines.append(f"- {prefix}：{src.get('source_name')}（{src.get('repo_url')}）")
+        lines.append(f"- 数据版本（commit {idx}）：`{src.get('commit')}`")
+        lines.append(f"- 数据获取时间（{idx}）：{src.get('fetched_at')}")
+        lines.append(f"- 来源许可（{idx}）：{src.get('license')}（仅覆盖仓库整理成果，不覆盖上游文本）")
     lines.append("")
     cleaned = report["cleaned"]
     lines.append("## 汇总")
@@ -178,6 +210,7 @@ def render_markdown(report: dict) -> str:
     lines.append("|---|---|")
     lines.append(f"| 原始文件数量 | {report['raw_files_count']} |")
     lines.append(f"| 原始作品数量（记录数） | {report['raw_records_total']} |")
+    lines.append(f"| 上游损坏跳过行数 | {report.get('skipped_malformed_total', 0)} |")
     lines.append(f"| 清洗后作品数量 | {cleaned['poems_total']} |")
     lines.append(f"| 含诗句作品数量 | {cleaned['poems_with_lines']} |")
     lines.append(f"| 诗句总数量 | {report['lines_total']} |")
@@ -191,13 +224,14 @@ def render_markdown(report: dict) -> str:
     lines.append("")
     lines.append("## 各数据集明细")
     lines.append("")
-    lines.append("| 数据集 | 状态 | 文件 | 原始记录 | 新增作品 | 已存在 | 重复 | 异常 | 来源记录 | 失败 | 重跑次数 |")
-    lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    lines.append("| 数据集 | 状态 | 文件 | 原始记录 | 新增作品 | 已存在 | 重复 | 损坏跳过 | 异常 | 来源记录 | 失败 | 重跑次数 |")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for d in report["datasets"]:
         lines.append(
             f"| {d['dataset']} | {d['status']} | {d['raw_files']} | {d['raw_records']} | "
             f"{d['inserted_poems']} | {d['existing_poems']} | {d['duplicate_records']} | "
-            f"{d['anomalies']} | {d['sources_inserted']} | {d['failures']} | {d['reruns']} |"
+            f"{d.get('skipped_malformed', 0)} | {d['anomalies']} | {d['sources_inserted']} | "
+            f"{d['failures']} | {d['reruns']} |"
         )
     lines.append("")
     lines.append("## 各朝代作品数量")

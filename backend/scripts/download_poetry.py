@@ -5,8 +5,10 @@
 
 说明：
 - 使用 `git clone --depth 1 --filter=blob:none --sparse` + `git sparse-checkout --no-cone`
-  只检出所需数据集（全唐诗 poet.tang.*、宋词 ci.song.* 及经典小集），
-  不拉取 255 个宋诗文件，也不消耗 GitHub API 限额。
+  检出仓库中诗、词、曲数据目录（全唐诗、全宋诗、全宋词、御定全唐詩、五代诗词、元曲、
+  诗经、楚辞、曹操诗集、纳兰性德、水墨唐诗等），
+  不检出蒙学/四书五经/论语/幽梦影等非诗、词、曲文集，以及 error/ 标注、authors 元数据、
+  strains 平仄、rank 排行等非正文数据，也不消耗 GitHub API 限额。
 - 原始文件不做任何修改；manifest.json 记录 commit、获取时间、文件清单与 URL。
 """
 import argparse

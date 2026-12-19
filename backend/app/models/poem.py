@@ -1,4 +1,5 @@
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import relationship
 
 from app.extensions import db
@@ -13,9 +14,10 @@ class Poem(db.Model):
     title = Column(String(255), nullable=False)
     author = Column(String(120), nullable=False)
     dynasty = Column(String(30), nullable=False)
-    content = Column(Text, nullable=False)
+    # 长文（如蒙学/古文合集整卷）正文可超过 MySQL TEXT 64KB 上限，MySQL 使用 MEDIUMTEXT（16MB）
+    content = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     genre = Column(String(30), nullable=False)
-    normalized_content = Column(Text, nullable=False)
+    normalized_content = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     source = Column(String(255), nullable=False)
     content_hash = Column(String(64), nullable=False)
     quality_flag = Column(String(16), nullable=False, default=QualityFlag.OK.value)
@@ -106,5 +108,6 @@ class PoemLineKeyword(db.Model):
 
     __table_args__ = (
         UniqueConstraint("poem_line_id", "keyword_id", name="uq_plk_line_keyword"),
-        Index("ix_plk_keyword_id", "keyword_id"),
+        # 覆盖索引：按令字统计/随机抽样诗句时不回表读取 poem_line_id
+        Index("ix_plk_keyword_id", "keyword_id", "poem_line_id"),
     )

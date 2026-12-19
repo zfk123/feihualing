@@ -24,6 +24,8 @@ def main() -> None:
 
     app = get_app()
     conn = connect_sqlite(app)
+    conn.execute("PRAGMA synchronous=OFF")
+    conn.execute("PRAGMA temp_store=MEMORY")
     cur = conn.cursor()
 
     if args.all:

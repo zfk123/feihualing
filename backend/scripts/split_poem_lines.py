@@ -17,13 +17,16 @@ if str(BACKEND_DIR) not in sys.path:
 from app.utils.text_norm import split_poem_content
 from scripts._common import connect_sqlite, get_app
 
-BATCH_SIZE = 5000
+BATCH_SIZE = 10000
 
 
 def main() -> None:
     started = time.time()
     app = get_app()
     conn = connect_sqlite(app)
+    conn.execute("PRAGMA synchronous=OFF")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("PRAGMA cache_size=-131072")
     cur = conn.cursor()
 
     rows = cur.execute(
@@ -53,9 +56,11 @@ def main() -> None:
         if not segments:
             cur.execute(
                 "UPDATE poems SET quality_flag = 'ANOMALY', "
-                "quality_note = CASE WHEN quality_note IS NULL OR quality_note = '' "
-                "THEN ? ELSE quality_note || '; ' || ? END WHERE id = ?",
-                ("无法拆分诗句", "无法拆分诗句", pid),
+                "quality_note = CASE "
+                "WHEN quality_note IS NULL OR quality_note = '' THEN ? "
+                "WHEN instr(quality_note, ?) > 0 THEN quality_note "
+                "ELSE quality_note || '; ' || ? END WHERE id = ?",
+                ("无法拆分诗句", "无法拆分诗句", "无法拆分诗句", pid),
             )
             conn.commit()
             poems_flagged += 1

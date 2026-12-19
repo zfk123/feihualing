@@ -67,7 +67,8 @@ chmod 600 /opt/feihualing/backend/.env
 - `SECRET_KEY` / `JWT_SECRET_KEY`：生产必须修改。
 - `DATABASE_URL`：默认使用本地 MySQL `mysql+pymysql://feihualing:feihualing@127.0.0.1:3306/feihualing?charset=utf8mb4`；生产请改为强密码（与 `deploy/init_mysql.sql` 授权账号一致），使用其他主机/端口/库名时同步修改。
 - `SOCKETIO_ASYNC_MODE=gevent`。
-- `SWEEPER_ENABLED=1`：后台超时扫描线程（gunicorn 导入 `run:app` 时由应用工厂启动）。
+- `SWEEPER_ENABLED=1`：后台超时扫描线程（gunicorn 导入 `run:app` 时由应用工厂启动）；同时承担机器人账号定时清理。
+- `BOT_CLEANUP_ENABLED=1`、`BOT_CLEANUP_INTERVAL_SECONDS=3600`、`BOT_INACTIVE_TTL_SECONDS=86400`、`BOT_CLEANUP_BATCH_SIZE=500`：控制不活跃孤儿机器人账号清理（默认每小时清理一次，保留 24 小时内活跃或仍有房间/对局/历史记录关联的账号）。
 - `CORS_ORIGINS=https://你的域名`。
 
 ### 4.3 MySQL 初始化与表结构迁移
@@ -101,13 +102,13 @@ backend/.venv/bin/python deploy/migrate_sqlite_to_mysql.py --dry-run --sqlite ba
 backend/.venv/bin/python deploy/migrate_sqlite_to_mysql.py --sqlite backend/data/feihualing.db
 ```
 
-- 脚本会自动在 MySQL 建表（与最新模型/Alembic head 一致）、按外键顺序分批迁移 14 张表（保留主键 ID）、逐表核对行数并写入 `alembic_version`；全量约 648 万行，本机实测约 96 秒。
+- 脚本会自动在 MySQL 建表（与最新模型/Alembic head 一致，含 `MEDIUMTEXT` 长正文字段与 `(keyword_id, poem_line_id)` 覆盖索引）、按外键顺序分批迁移 14 张表（保留主键 ID）、逐表核对行数并写入 `alembic_version`；合并 chinese-poetry 与 Poetry-1 后最终诗/词/曲数据约 7,894 万行（`poems` 1,012,503、`poem_lines` 11,376,746、`poem_sources` 1,242,361、`poem_line_keywords` 65,295,126），本机全量迁移实测约 55.3 分钟（3318.6 秒）。
 - 若目标库已有业务数据且确认已备份，可加 `--overwrite` 清空后重新迁移；`--mysql-url` 可显式指定连接串；`--batch-size` 调整每批行数。
 - 详细参数与故障排查见 `deploy/README.md`。
 
 **方式 B：从原始 chinese-poetry 数据全新构建（无旧 SQLite 数据时）**
 
-数据采集/清洗脚本仍以 SQLite 作为离线暂存库（脚本内使用 SQLite 连接与方言 SQL），完整流程为：构建 SQLite 暂存库 → 迁移到 MySQL：
+数据采集/清洗脚本仍以 SQLite 作为离线暂存库（脚本内使用 SQLite 连接与方言 SQL），只检出并导入 chinese-poetry 中的诗、词、曲数据集（全唐诗、全宋诗、全宋词、唐诗三百首、宋词三百首、御定全唐詩、五代诗词、元曲、诗经、楚辞、曹操诗集、纳兰性德、水墨唐诗等；蒙学、四书五经、论语、幽梦影等非诗/词/曲文集不纳入），完整流程为：构建 SQLite 暂存库 → 迁移到 MySQL：
 
 ```bash
 cd /opt/feihualing/backend
@@ -116,11 +117,13 @@ export DATABASE_URL="sqlite:////opt/feihualing/backend/data/feihualing.db"
 SWEEPER_ENABLED=0 .venv/bin/python -m flask --app run db upgrade
 
 # 2) 采集与清洗（全部幂等，可重复执行）
-.venv/bin/python scripts/download_poetry.py            # 稀疏克隆 chinese-poetry 原始数据 → data/raw/ + manifest
+.venv/bin/python scripts/download_poetry.py            # 稀疏克隆 chinese-poetry 诗/词/曲原始数据 → data/raw/ + manifest
 .venv/bin/python scripts/import_poetry.py              # 解析导入 poems / poem_sources
+.venv/bin/python scripts/download_poetry1.py           # 浅克隆 xu-520/Poetry-1 CSV → data/raw/poetry-1/ + poetry1_manifest.json
+.venv/bin/python scripts/import_poetry1.py             # Poetry-1 去重导入（简繁归一正文指纹，合并重复来源）
 .venv/bin/python scripts/normalize_poems.py            # 规范化正文
 .venv/bin/python scripts/split_poem_lines.py           # 拆分诗句
-.venv/bin/python scripts/build_keyword_index.py        # 令字索引（约 530 万条关联）
+.venv/bin/python scripts/build_keyword_index.py        # 令字索引（约 6,529 万条关联）
 .venv/bin/python scripts/validate_poetry.py            # 质量检查 → data/reports/validation_report_*.json
 .venv/bin/python scripts/generate_import_report.py     # 导入报告 → data/reports/import_report_*.{json,md}
 # 可选：维基文库低频抽样核验（少量抽样、默认间隔 2.5s、遵守站点限流）
@@ -133,8 +136,9 @@ backend/.venv/bin/python deploy/migrate_sqlite_to_mysql.py --sqlite backend/data
 ```
 
 说明：
-- 全量数据约 9.1 万作品、97 万诗句，SQLite 暂存库约 450 MB，数据管道完整流程 2~5 分钟（视网络与磁盘）。
-- `import_poetry.py` 等脚本检测到 `DATABASE_URL` 为 MySQL 时会提示临时切换 SQLite 暂存库（避免 500 万级索引构建直接冲击线上库）。
+- 全量数据约 101.3 万作品、1,137.7 万诗句（SQLite 暂存库约 6.2 GB，迁移至 MySQL 约 7,894 万行），数据管道（下载、双源导入去重、规范化、拆句、令字索引、校验、报告）约 20~30 分钟，迁入 MySQL 约 55.3 分钟（视网络与磁盘）。
+- Poetry-1 导入依赖 `opencc-python-reimplemented`（已包含在 requirements.txt），用于简繁归一正文去重；其上游 CSV 中有 7 行损坏记录（内容为空）会被跳过。
+- `import_poetry.py` 等脚本检测到 `DATABASE_URL` 为 MySQL 时会提示临时切换 SQLite 暂存库（避免两千万级索引构建直接冲击线上库）。
 - 迁移完成后 MySQL 中即为线上数据；SQLite 暂存文件可按需保留或删除。
 
 ## 5. 前端构建
@@ -290,7 +294,7 @@ python -m venv .venv
 copy .env.example .env                               # 默认 DATABASE_URL 即本地 MySQL
 .venv\Scripts\python -m flask --app run db upgrade   # 建表（首次）
 
-# 已有旧 SQLite 数据时，在仓库根目录迁入 MySQL（全量约 1.5 分钟）
+# 已有旧 SQLite 数据时，在仓库根目录迁入 MySQL（全量约 55.3 分钟）
 .venv\Scripts\python ..\deploy\migrate_sqlite_to_mysql.py --dry-run
 .venv\Scripts\python ..\deploy\migrate_sqlite_to_mysql.py
 

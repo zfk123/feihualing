@@ -1,0 +1,566 @@
+{
+  "generated_at": "2026-12-19T05:21:50",
+  "data_source": {
+    "source_name": "chinese-poetry",
+    "repo_url": "https://github.com/chinese-poetry/chinese-poetry",
+    "commit": "b8594f81a89752241442f2ce267d6f66f96704ee",
+    "fetched_at": "2026-12-16T06:16:46",
+    "license": "MIT",
+    "raw_file_count": 1256
+  },
+  "data_sources": [
+    {
+      "source_name": "chinese-poetry",
+      "repo_url": "https://github.com/chinese-poetry/chinese-poetry",
+      "commit": "b8594f81a89752241442f2ce267d6f66f96704ee",
+      "fetched_at": "2026-12-16T06:16:46",
+      "license": "MIT",
+      "raw_file_count": 1256
+    },
+    {
+      "source_name": "Poetry-1",
+      "repo_url": "https://github.com/xu-520/Poetry-1",
+      "commit": "0039c6937cd4bfcf16293521eb9fc2a890d6bd3b",
+      "fetched_at": "2026-12-18T15:26:33",
+      "license": "MIT (repository) / upstream text licensing separate",
+      "raw_file_count": 34
+    }
+  ],
+  "raw_files_count": 1290,
+  "raw_records_total": 1242476,
+  "skipped_malformed_total": 7,
+  "excluded_files": [
+    {
+      "path": "五代诗词/huajianji/huajianji-0-preface.json",
+      "reason": "《花间集序》为散文，非诗词作品，不导入",
+      "exists": true
+    },
+    {
+      "path": "全唐诗/authors.tang.json",
+      "reason": "作者简介元数据，非诗词正文",
+      "exists": false
+    },
+    {
+      "path": "全唐诗/authors.song.json",
+      "reason": "作者简介元数据，非诗词正文",
+      "exists": false
+    },
+    {
+      "path": "全唐诗/表面结构字.json",
+      "reason": "汉字字形/Unicode 映射元数据，非诗词正文",
+      "exists": false
+    },
+    {
+      "path": "全唐诗/error/",
+      "reason": "上游错误标注/纠错记录目录，非诗词正文",
+      "exists": false
+    },
+    {
+      "path": "宋词/author.song.json",
+      "reason": "作者元数据，非诗词正文",
+      "exists": false
+    },
+    {
+      "path": "宋词/ci.db",
+      "reason": "全宋词 SQLite 中间库（与 JSON 数据重复）",
+      "exists": false
+    },
+    {
+      "path": "宋词/UpdateCi.py",
+      "reason": "数据更新脚本，非数据",
+      "exists": false
+    },
+    {
+      "path": "宋词/main.py",
+      "reason": "示例脚本，非数据",
+      "exists": false
+    },
+    {
+      "path": "五代诗词/nantang/authors.json",
+      "reason": "作者元数据，非诗词正文",
+      "exists": true
+    },
+    {
+      "path": "五代诗词/nantang/intro.json",
+      "reason": "简介元数据，非诗词正文",
+      "exists": true
+    },
+    {
+      "path": "蒙学/",
+      "reason": "蒙学读物（三字经/千字文/弟子规/古文观止等），非诗、词、曲，不纳入飞花令题库",
+      "exists": false
+    },
+    {
+      "path": "四书五经/",
+      "reason": "儒家经典散文/语录，非诗、词、曲，不纳入飞花令题库",
+      "exists": false
+    },
+    {
+      "path": "论语/",
+      "reason": "语录体经典，非诗、词、曲，不纳入飞花令题库",
+      "exists": false
+    },
+    {
+      "path": "幽梦影/",
+      "reason": "清代小品文集，非诗、词、曲，不纳入飞花令题库",
+      "exists": false
+    },
+    {
+      "path": "strains/",
+      "reason": "诗词平仄标注目录（与诗句一一对应的附加标注，非诗词正文）",
+      "exists": false
+    },
+    {
+      "path": "rank/",
+      "reason": "诗词搜索热度排行统计目录，非诗词正文",
+      "exists": false
+    },
+    {
+      "path": "loader/",
+      "reason": "数据加载示例代码与配置，非诗词正文",
+      "exists": false
+    }
+  ],
+  "cleaned": {
+    "poems_total": 1012503,
+    "poems_with_lines": 1012153,
+    "anomaly_total": 365
+  },
+  "lines_total": 11376746,
+  "authors_total": 33891,
+  "dynasty_distribution": [
+    {
+      "dynasty": "宋",
+      "count": 382379
+    },
+    {
+      "dynasty": "明",
+      "count": 236897
+    },
+    {
+      "dynasty": "唐",
+      "count": 110536
+    },
+    {
+      "dynasty": "清",
+      "count": 90202
+    },
+    {
+      "dynasty": "元",
+      "count": 48064
+    },
+    {
+      "dynasty": "近现代",
+      "count": 28415
+    },
+    {
+      "dynasty": "当代",
+      "count": 28207
+    },
+    {
+      "dynasty": "明末清初",
+      "count": 17699
+    },
+    {
+      "dynasty": "元末明初",
+      "count": 15730
+    },
+    {
+      "dynasty": "清末民国初",
+      "count": 15365
+    },
+    {
+      "dynasty": "清末近现代初",
+      "count": 12464
+    },
+    {
+      "dynasty": "南北朝",
+      "count": 4574
+    },
+    {
+      "dynasty": "宋末元初",
+      "count": 4498
+    },
+    {
+      "dynasty": "近现代末当代初",
+      "count": 3426
+    },
+    {
+      "dynasty": "金末元初",
+      "count": 3018
+    },
+    {
+      "dynasty": "魏晋",
+      "count": 3004
+    },
+    {
+      "dynasty": "金",
+      "count": 2729
+    },
+    {
+      "dynasty": "民国末当代初",
+      "count": 1948
+    },
+    {
+      "dynasty": "隋",
+      "count": 1161
+    },
+    {
+      "dynasty": "先秦",
+      "count": 762
+    },
+    {
+      "dynasty": "五代",
+      "count": 542
+    },
+    {
+      "dynasty": "汉",
+      "count": 378
+    },
+    {
+      "dynasty": "唐末宋初",
+      "count": 287
+    },
+    {
+      "dynasty": "隋末唐初",
+      "count": 100
+    },
+    {
+      "dynasty": "宋末金初",
+      "count": 93
+    },
+    {
+      "dynasty": "辽",
+      "count": 22
+    },
+    {
+      "dynasty": "秦",
+      "count": 2
+    },
+    {
+      "dynasty": "魏晋末南北朝初",
+      "count": 1
+    }
+  ],
+  "genre_distribution": [
+    {
+      "genre": "诗",
+      "count": 910219
+    },
+    {
+      "genre": "词",
+      "count": 84095
+    },
+    {
+      "genre": "曲",
+      "count": 17819
+    },
+    {
+      "genre": "诗经",
+      "count": 305
+    },
+    {
+      "genre": "楚辞",
+      "count": 65
+    }
+  ],
+  "duplicates": {
+    "records_skipped": 698,
+    "title_author_groups": 46471,
+    "exact_content_groups": 2931
+  },
+  "anomalies": {
+    "total": 365,
+    "by_note": [
+      {
+        "note": "原文为空",
+        "count": 170
+      },
+      {
+        "note": "标题为空; 无法拆分诗句",
+        "count": 154
+      },
+      {
+        "note": "无法拆分诗句",
+        "count": 26
+      },
+      {
+        "note": "标题为空",
+        "count": 15
+      }
+    ]
+  },
+  "verification": {
+    "sources_total": 1242361,
+    "by_status": {
+      "DISPUTED": 6,
+      "UNVERIFIED": 1242351,
+      "VERIFIED": 4
+    },
+    "pending_verification": 1242351
+  },
+  "import_failures": 0,
+  "datasets": [
+    {
+      "dataset": "全唐诗",
+      "dataset_key": "tang",
+      "status": "DONE",
+      "raw_files": 58,
+      "raw_records": 57607,
+      "inserted_poems": 57603,
+      "existing_poems": 0,
+      "duplicate_records": 4,
+      "skipped_malformed": 0,
+      "anomalies": 171,
+      "sources_inserted": 57607,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "唐诗三百首",
+      "dataset_key": "tang300",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 366,
+      "inserted_poems": 12,
+      "existing_poems": 0,
+      "duplicate_records": 354,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 365,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "全宋词",
+      "dataset_key": "songci",
+      "status": "DONE",
+      "raw_files": 23,
+      "raw_records": 21053,
+      "inserted_poems": 21049,
+      "existing_poems": 0,
+      "duplicate_records": 4,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 21049,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "宋词三百首",
+      "dataset_key": "songci300",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 280,
+      "inserted_poems": 93,
+      "existing_poems": 0,
+      "duplicate_records": 187,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 280,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "花间集",
+      "dataset_key": "huajianji",
+      "status": "DONE",
+      "raw_files": 10,
+      "raw_records": 497,
+      "inserted_poems": 497,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 497,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "南唐二主词",
+      "dataset_key": "nantang",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 45,
+      "inserted_poems": 45,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 45,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "元曲",
+      "dataset_key": "yuanqu",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 11057,
+      "inserted_poems": 11049,
+      "existing_poems": 0,
+      "duplicate_records": 8,
+      "skipped_malformed": 0,
+      "anomalies": 143,
+      "sources_inserted": 11049,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "诗经",
+      "dataset_key": "shijing",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 305,
+      "inserted_poems": 305,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 305,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "楚辞",
+      "dataset_key": "chuci",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 65,
+      "inserted_poems": 65,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 65,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "曹操诗集",
+      "dataset_key": "caocao",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 26,
+      "inserted_poems": 26,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 26,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "纳兰性德诗集",
+      "dataset_key": "nalan",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 258,
+      "inserted_poems": 258,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 1,
+      "sources_inserted": 258,
+      "failures": 0,
+      "reruns": 2
+    },
+    {
+      "dataset": "全宋诗",
+      "dataset_key": "songshi",
+      "status": "DONE",
+      "raw_files": 255,
+      "raw_records": 254248,
+      "inserted_poems": 254095,
+      "existing_poems": 123,
+      "duplicate_records": 30,
+      "skipped_malformed": 0,
+      "anomalies": 23,
+      "sources_inserted": 254241,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "唐诗补录",
+      "dataset_key": "tang_bulu",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 1,
+      "inserted_poems": 1,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 1,
+      "sources_inserted": 1,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "御定全唐詩",
+      "dataset_key": "yuding_tang",
+      "status": "DONE",
+      "raw_files": 900,
+      "raw_records": 43103,
+      "inserted_poems": 40337,
+      "existing_poems": 2757,
+      "duplicate_records": 9,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 43103,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "水墨唐诗",
+      "dataset_key": "shuimo_tang",
+      "status": "DONE",
+      "raw_files": 1,
+      "raw_records": 176,
+      "inserted_poems": 176,
+      "existing_poems": 0,
+      "duplicate_records": 0,
+      "skipped_malformed": 0,
+      "anomalies": 0,
+      "sources_inserted": 176,
+      "failures": 0,
+      "reruns": 0
+    },
+    {
+      "dataset": "Poetry-1",
+      "dataset_key": "poetry1",
+      "status": "DONE",
+      "raw_files": 34,
+      "raw_records": 853389,
+      "inserted_poems": 626892,
+      "existing_poems": 226388,
+      "duplicate_records": 102,
+      "skipped_malformed": 7,
+      "anomalies": 0,
+      "sources_inserted": 853284,
+      "failures": 0,
+      "reruns": 0
+    }
+  ],
+  "keyword_index": {
+    "min_lines": 20,
+    "keywords_total": 16756,
+    "keywords_playable": 10360,
+    "links_total": 65295126,
+    "elapsed_seconds": 560.95
+  },
+  "validation": {
+    "report_file": "validation_report_20261218_154345.json",
+    "generated_at": "2026-12-18T15:42:37",
+    "poems_without_lines": 180,
+    "lines_non_hanzi_or_empty": 0,
+    "line_length": {
+      "min": 1,
+      "max": 123,
+      "avg": 5.81,
+      "shorter_than_2": 8760,
+      "longer_than_30": 183
+    },
+    "duplicate_title_author_groups": 46471
+  }
+}

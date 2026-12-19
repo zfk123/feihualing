@@ -119,13 +119,14 @@
 ### 4.7 令字生成与先手
 
 - `keywords.is_playable`：`line_count >= 20`（可由环境变量 `KEYWORD_PLAYABLE_MIN_LINES` 调整）。
-- 随机模式：从全部 `is_playable=1` 的可玩令字中用 `secrets.choice` 均匀抽取（库中约 6191 个可玩令字，其中绝大多数字有 20~2000 条可答诗句；`月/花/春/风` 等高频字也保留在池中）。
+- 随机模式：从全部 `is_playable=1` 的可玩令字中用 `secrets.choice` 均匀抽取（库中约 10360 个可玩令字，其中绝大多数字有 20 条以上可答诗句；`月/花/春/风` 等高频字也保留在池中）。
 - 自定义模式：房主指定的单字必须存在于 `keywords` 且 `is_playable=1`，否则 `INVALID_KEYWORD`（创建与更新、开局时后端均校验；前端创建/修改表单也通过 `/api/poems/keywords?search=字&playable_only=true` 异步校验，不合法时阻止提交并提示「不在合法令字库中，请重新输入」）。
 - 先手：`secrets` 在两名玩家中随机。
 
 ### 4.8 人机对战（机器人）
 
 - 机器人是真实 `users` 记录（`is_bot=1`，随机密码不可登录），昵称随机取自风雅名号池（青莲居士、少陵野老、东坡居士、易安居士等 40 余个，重名追加数字后缀）。
+- 账号复用与清理：`add_bot_to_room` 在 `bot_pool_lock` 内优先随机复用空闲机器人账号（未坐在任何等待/对局房间且不在 PLAYING 对局中，含仅有历史对局记录的账号）并刷新 `updated_at`，无空闲时才新建；因此用户表规模受并发机器人房间数约束。后台 sweeper 按周期调用 `bot_service.cleanup_inactive_bots`：删除超过 `BOT_INACTIVE_TTL_SECONDS`（默认 24 小时）未活跃且没有任何关联记录（房间成员/房主、对局、行动、错题、幂等记录、投稿诗词）的孤儿机器人账号；被历史对局引用的账号保留用于战绩展示。`BOT_CLEANUP_ENABLED` / `BOT_CLEANUP_INTERVAL_SECONDS` / `BOT_CLEANUP_BATCH_SIZE` 可配；真人离开仅剩机器人的等待房间时房间直接解散并移除机器人成员记录。
 - 入口：主页「人机对战」→ 复用创建房间页（`/rooms/create?mode=bot`）→ 创建成功后调用 `POST /api/rooms/{id}/add-bot`（仅房主、WAITING、未满员；已有机器人时幂等）→ 机器人自动入座等待房间；**用户点击「开始游戏」后才进入对局**（与真人房流程一致，先手仍随机）。
 - 自动应战：`game_service.schedule_bot_move_if_needed` 在开局与人类每次有效提交后检查：若当前行动玩家为机器人，则 `bot_scheduler.schedule_bot_move` 以 1.5~4 秒随机延时（`BOT_MOVE_DELAY_*` 可配，`BOT_AUTO_MOVE_ENABLED=0` 可关闭）在后台任务中调用 `bot_service.perform_bot_move`：
   1. 复核对局仍 PLAYING、当前玩家为机器人、未超时；
@@ -191,7 +192,7 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 - 统一使用 UTC aware datetime；`utils/clock.py` 提供 `utcnow()` 与测试可注入的 `set_now_provider()`。
 - 超时谓词全系统唯一：`now > turn_deadline`（严格大于；恰好等于截止时刻的提交仍有效）。sweeper 查询条件 `turn_deadline < :now`。
 - **机制 A（惰性检查）**：任何触及对局的读写（submit、resign、GET 对局详情、GET 我的对局列表、socket 重连快照）先执行 `settle_expired_game(game, now)`；超时即先结算 TIMEOUT 再继续处理（迟到提交必被拒绝，即使定时器延迟）。
-- **机制 B（sweeper）**：应用启动时（`run.py` 或 gunicorn 导入 WSGI app 且 `SWEEPER_ENABLED=1`）启动守护绿色线程，每 0.5s 调用 `game_service.sweep_expired(utcnow())`：查出所有到期 PLAYING 对局逐局结算并广播。sweeper 自身也走 `settle_game` 的条件 UPDATE，天然幂等、可重入。
+- **机制 B（sweeper）**：应用启动时（`run.py` 或 gunicorn 导入 WSGI app 且 `SWEEPER_ENABLED=1`）启动守护绿色线程，每 0.5s 调用 `game_service.sweep_expired(utcnow())`：查出所有到期 PLAYING 对局逐局结算并广播；同时按 `BOT_CLEANUP_INTERVAL_SECONDS` 周期调用 `bot_service.cleanup_inactive_bots()` 清理不活跃孤儿机器人账号。sweeper 自身也走 `settle_game` 的条件 UPDATE，天然幂等、可重入。
 - 定时器只是体验优化，不是正确性依赖。
 - 每回合有效提交后完整重置倒计时（`turn_deadline = now + timeout_seconds`，不沿用剩余时间）。
 
@@ -203,7 +204,7 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
   - SQLite 兼容层保留用于自动化测试与临时切换（`DATABASE_URL=sqlite:///...`）：连接配置 `journal_mode=WAL`、`busy_timeout=15000`、`foreign_keys=ON`、`check_same_thread=False`，pysqlite 连接事件将 `isolation_level` 设为 `None`，事务策略为**按需写事务**（`app/extensions.py`，仅对 `sqlite3.Connection` 生效，MySQL 连接上自动跳过）：逻辑事务开始时不发 `BEGIN`，读语句自动提交不占锁，事务内首条写语句前执行 `BEGIN IMMEDIATE`。
   - 锁顺序约定：业务代码在等待对局/房间分段锁之前应先结束当前数据库会话（如 `db.session.remove()`）；sweeper、重连快照、`list_my_games` 的惰性结算与机器人选句均已遵守；所有业务锁均在首次查询前获取。
   - 机器人随机选句按方言生成随机排序：MySQL 使用 `RAND()`，SQLite 使用 `RANDOM()`。
-- 分段锁 `utils/locking.py`：64 把可重入锁 `threading.RLock`，按 `("room", id)` / `("game", id)` 取模（同一协程内允许嵌套获取，如提交持有对局锁后再进入结算）；gevent 下 monkey patch 后为协程安全锁。锁只用于串行化减少竞争，**正确性保障是事务内的条件 UPDATE（CAS）**：
+- 分段锁 `utils/locking.py`：64 把可重入锁 `threading.RLock`，按 `("room", id)` / `("game", id)` / `"poem:catalog"` / `"bot:pool"` 取模（同一协程内允许嵌套获取，如提交持有对局锁后再进入结算）；gevent 下 monkey patch 后为协程安全锁。锁只用于串行化减少竞争，**正确性保障是事务内的条件 UPDATE（CAS）**：
   - 开局：`rooms.status` CAS + `UNIQUE(room_id, user_id)`。
   - 提交：`UPDATE games SET current_player_id=?, turn_number=turn_number+1, turn_started_at=?, turn_deadline=? WHERE id=? AND status='PLAYING' AND turn_number=? AND current_player_id=?`，rowcount 必须为 1，否则按"已被并发提交/结束"处理：重读游戏状态，已结束返回对应业务结果，否则返回 `NOT_YOUR_TURN`/重试幂等。
   - 结算：`UPDATE games SET status='FINISHED', winner_id=?, loser_id=?, end_reason=?, finished_at=? WHERE id=? AND status='PLAYING'`，rowcount=1 的请求才写后续记录并广播。
@@ -257,7 +258,7 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 
 ## 10. 数据采集管道概览
 
-详见 `docs/DATA_SOURCES.md` 与 `docs/DATA_QUALITY.md`。流程：下载原始数据（稀疏 clone，保存原样）→ 解析导入（作品 + 来源记录，幂等分批）→ 规范化（不改原文）→ 拆句（保留顺序/标点，生成 match_text）→ 令字索引（全汉字多对多）→ 质量校验（异常打标不删除）→ 导入报告（JSON + Markdown）。脚本位于 `backend/scripts/`，可重复执行。数据管道以 SQLite 作为离线暂存库（临时 `DATABASE_URL=sqlite:///...`），构建完成后通过 `deploy/migrate_sqlite_to_mysql.py` 分批迁入 MySQL 生产库。
+详见 `docs/DATA_SOURCES.md` 与 `docs/DATA_QUALITY.md`。流程：下载原始数据（稀疏 clone，保存原样）→ 解析导入（作品 + 来源记录，幂等分批）→ 规范化（不改原文）→ 拆句（保留顺序/标点，生成 match_text）→ 令字索引（全汉字多对多）→ 质量校验（异常打标不删除）→ 导入报告（JSON + Markdown）。脚本位于 `backend/scripts/`，可重复执行。数据管道以 SQLite 作为离线暂存库（临时 `DATABASE_URL=sqlite:///...`），先构建 chinese-poetry 诗/词/曲数据，再通过 `download_poetry1.py` / `import_poetry1.py` 导入 xu-520/Poetry-1 并按简繁归一正文去重合并，随后统一规范化、拆句、重建令字索引并校验；构建完成后通过 `deploy/migrate_sqlite_to_mysql.py` 分批迁入 MySQL 生产库。
 
 ## 11. 前端架构要点
 

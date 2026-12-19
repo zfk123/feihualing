@@ -280,6 +280,16 @@ def validate_target_schema(engine: sa.Engine, metadata: sa.MetaData) -> bool:
                         "请先执行 flask db upgrade 升级表结构，"
                         "或使用全新的空数据库重新执行本脚本。"
                     )
+            if isinstance(col.type, sa.Text):
+                expected_name = type(col.type.dialect_impl(engine.dialect)).__name__.upper()
+                existing_name = type(existing_cols[col.name]["type"]).__name__.upper()
+                if expected_name == "MEDIUMTEXT" and existing_name == "TEXT":
+                    raise SystemExit(
+                        f"错误：目标库表 {table.name}.{col.name} 类型为 TEXT，"
+                        "最新模型要求 MEDIUMTEXT。\n"
+                        "请先执行 flask db upgrade 升级表结构，"
+                        "或使用全新的空数据库重新执行本脚本。"
+                    )
     return has_any
 
 

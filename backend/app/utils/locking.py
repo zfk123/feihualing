@@ -33,3 +33,8 @@ def game_lock(game_id: int):
 def poem_catalog_lock():
     """诗词投稿/修改/删除串行化：保证关键词索引计数（line_count/is_playable）更新不丢失。"""
     return striped_lock("poem:catalog")
+
+
+def bot_pool_lock():
+    """机器人账号池串行化：分配/复用/清理机器人账号时避免同一账号重复入座。"""
+    return striped_lock("bot:pool")

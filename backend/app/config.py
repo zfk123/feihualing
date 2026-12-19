@@ -84,6 +84,12 @@ class Config:
         float(os.environ.get("BOT_MOVE_DELAY_MAX", "4.0")),
     )
 
+    # 机器人账号定时清理：默认每 1 小时清理一次超过 24 小时未活跃且无任何关联记录的机器人账号
+    BOT_CLEANUP_ENABLED = _env_bool("BOT_CLEANUP_ENABLED", True)
+    BOT_CLEANUP_INTERVAL_SECONDS = float(os.environ.get("BOT_CLEANUP_INTERVAL_SECONDS", "3600"))
+    BOT_INACTIVE_TTL_SECONDS = float(os.environ.get("BOT_INACTIVE_TTL_SECONDS", str(24 * 3600)))
+    BOT_CLEANUP_BATCH_SIZE = int(os.environ.get("BOT_CLEANUP_BATCH_SIZE", "500"))
+
     # 等待房间成员 Socket 断线后的宽限清理时间（秒）
     DISCONNECT_ROOM_GRACE_SECONDS = float(os.environ.get("DISCONNECT_ROOM_GRACE_SECONDS", "15"))
 

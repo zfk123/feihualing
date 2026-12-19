@@ -1,10 +1,11 @@
 """人机对战服务：创建机器人用户（随机风雅昵称）、自动入座、选句自动应战。"""
 import logging
 import secrets
+from datetime import timedelta
 from typing import Optional
 from uuid import uuid4
 
-from sqlalchemy import func
+from sqlalchemy import exists, func, or_, select
 from werkzeug.security import generate_password_hash
 
 from flask import current_app
@@ -12,11 +13,14 @@ from flask import current_app
 from app.errors.codes import Err
 from app.errors.exceptions import APIError
 from app.extensions import db
-from app.models import Game, GameMove, GamePlayer, GameRoom, Keyword, PoemLine, PoemLineKeyword, User
+from app.models import (
+    Game, GameMove, GamePlayer, GameRoom, IdempotencyRecord, Keyword, Mistake,
+    Poem, PoemLine, PoemLineKeyword, User,
+)
 from app.models.enums import GameStatus, RoomStatus
 from app.services import socket_notify
 from app.utils.clock import utcnow
-from app.utils.locking import room_lock
+from app.utils.locking import bot_pool_lock, room_lock
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +54,8 @@ def _pick_bot_username() -> str:
     raise APIError(Err.CONFLICT, "机器人昵称池已用尽")
 
 
-def _create_bot_user() -> User:
-    now = utcnow()
+def _create_bot_user(now=None) -> User:
+    now = now or utcnow()
     bot = User(
         username=_pick_bot_username(),
         password_hash=generate_password_hash(secrets.token_urlsafe(32)),
@@ -66,8 +70,45 @@ def _create_bot_user() -> User:
     return bot
 
 
+def _game_user_ref():
+    return or_(
+        Game.player1_id == User.id,
+        Game.player2_id == User.id,
+        Game.current_player_id == User.id,
+        Game.winner_id == User.id,
+        Game.loser_id == User.id,
+    )
+
+
+def _claim_idle_bot(now) -> Optional[User]:
+    """优先复用空闲的既有机器人账号，避免每局人机对战都新增用户行。"""
+    seated = exists(select(GamePlayer.id).where(GamePlayer.user_id == User.id))
+    playing = exists(select(Game.id).where(Game.status == PLAYING, _game_user_ref()))
+    idle_ids = [
+        uid for (uid,) in db.session.query(User.id).filter(
+            User.is_bot.is_(True), ~seated, ~playing,
+        ).all()
+    ]
+    if not idle_ids:
+        return None
+    bot_id = secrets.choice(idle_ids)
+    bot = (
+        db.session.query(User)
+        .filter(User.id == bot_id, User.is_bot.is_(True), ~seated, ~playing)
+        .with_for_update(skip_locked=True)
+        .first()
+    )
+    if bot is not None:
+        bot.updated_at = now
+    return bot
+
+
 def add_bot_to_room(user: User, room_id: int) -> GameRoom:
-    """房主邀请一名随机机器人入座（仅等待中的房间；已有机器人时幂等返回）。"""
+    """房主邀请一名随机机器人入座（仅等待中的房间；已有机器人时幂等返回）。
+
+    优先复用空闲机器人账号（含仅保留历史对局记录的账号）；无空闲时才新建，
+    因此用户表规模受并发机器人房间数约束，不会无限增长。
+    """
     from app.services.room_service import serialize_room
 
     with room_lock(room_id):
@@ -86,9 +127,13 @@ def add_bot_to_room(user: User, room_id: int) -> GameRoom:
             return room  # 已有机器人入座：幂等
         if len(members) >= 2:
             raise APIError(Err.ROOM_FULL, "房间人数已满，无法邀请机器人")
-        bot = _create_bot_user()
-        db.session.add(GamePlayer(room_id=room_id, user_id=bot.id, joined_at=utcnow()))
-        db.session.commit()
+        now = utcnow()
+        with bot_pool_lock():
+            bot = _claim_idle_bot(now)
+            if bot is None:
+                bot = _create_bot_user(now)
+            db.session.add(GamePlayer(room_id=room_id, user_id=bot.id, joined_at=now))
+            db.session.commit()
         room = db.session.get(GameRoom, room_id)
         socket_notify.emit_room_event(room_id, "player_joined", {
             "room_id": room_id,
@@ -98,8 +143,120 @@ def add_bot_to_room(user: User, room_id: int) -> GameRoom:
         return room
 
 
+def cleanup_inactive_bots(now=None, ttl_seconds=None, limit=None) -> int:
+    """清理超过 TTL 未活跃且没有任何关联记录的机器人账号，返回删除数量。
+
+    以下机器人账号受保护而不会被清理：
+    - 仍坐在等待/对局房间中，或处于 PLAYING 对局中；
+    - 被历史对局、行动记录、错题、幂等记录、投稿诗词等外键引用（保留战绩与记录）。
+    其余超期孤儿账号按 updated_at 从旧到新分批删除。
+    """
+    now = now or utcnow()
+    config = current_app.config
+    if ttl_seconds is None:
+        ttl_seconds = float(config.get("BOT_INACTIVE_TTL_SECONDS", 24 * 3600))
+    if limit is None:
+        limit = int(config.get("BOT_CLEANUP_BATCH_SIZE", 500))
+    cutoff = now - timedelta(seconds=max(0.0, float(ttl_seconds)))
+
+    referenced = or_(
+        exists(select(GamePlayer.id).where(GamePlayer.user_id == User.id)),
+        exists(select(GameRoom.id).where(GameRoom.host_id == User.id)),
+        exists(select(Game.id).where(_game_user_ref())),
+        exists(select(GameMove.id).where(GameMove.player_id == User.id)),
+        exists(select(Mistake.id).where(Mistake.user_id == User.id)),
+        exists(select(IdempotencyRecord.id).where(IdempotencyRecord.user_id == User.id)),
+        exists(select(Poem.id).where(Poem.created_by_id == User.id)),
+    )
+    with bot_pool_lock():
+        bots = (
+            db.session.query(User)
+            .filter(User.is_bot.is_(True), User.updated_at < cutoff, ~referenced)
+            .order_by(User.updated_at.asc(), User.id.asc())
+            .limit(max(1, int(limit)))
+            .with_for_update(skip_locked=True)
+            .all()
+        )
+        if not bots:
+            return 0
+        removed = 0
+        avatar_files = []
+        for bot in bots:
+            if bot.avatar_filename:
+                avatar_files.append(bot.avatar_filename)
+            db.session.delete(bot)
+            removed += 1
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+        if avatar_files:
+            from app.services import user_service
+
+            for filename in avatar_files:
+                user_service._remove_avatar_file(filename)
+        return removed
+
+
 # 元曲念白/校勘缺字等异常文本标记（优先避开，避免机器人答出不像诗句的内容）
 _TAINT_MARKERS = ("□", "［", "[", "（", "(", "【")
+
+
+def _choose_bot_line_sampled(keyword_id: int, used_ids: set, used_texts: set,
+                             max_raw: int, max_hanzi: int, sample_limit: int = 32) -> Optional[str]:
+    """MySQL 大语料快速选句：利用覆盖索引 (keyword_id, poem_line_id) 按随机偏移抽样。
+
+    按规则分层：命中"干净且 4~30 汉字"即返回；否则继续抽样寻找更高优先级候选，
+    最终返回遇到的干净候选 / 任意合法候选；若本次抽样均无合法候选返回 None，
+    由调用方回退到完整查询（仅小候选集或已用尽时才会走回退）。
+    """
+    total = (
+        db.session.query(func.count(PoemLineKeyword.id))
+        .filter(PoemLineKeyword.keyword_id == keyword_id)
+        .scalar()
+    ) or 0
+    if total <= 0:
+        return None
+    best_tier = 4
+    best_text = None
+    seen_ids = set()
+    attempts = min(sample_limit, max(total * 2, 16))
+    for _ in range(attempts):
+        offset = secrets.randbelow(total)
+        line_id = (
+            db.session.query(PoemLineKeyword.poem_line_id)
+            .filter(PoemLineKeyword.keyword_id == keyword_id)
+            .order_by(PoemLineKeyword.poem_line_id)
+            .offset(offset).limit(1).scalar()
+        )
+        if line_id is None or line_id in seen_ids:
+            continue
+        seen_ids.add(line_id)
+        if line_id in used_ids:
+            continue
+        row = db.session.execute(
+            select(PoemLine.id, PoemLine.original_text, PoemLine.match_text)
+            .where(PoemLine.id == line_id)
+        ).first()
+        if row is None:
+            continue
+        original_text, match_text = row[1], row[2]
+        if not match_text or len(match_text) > max_hanzi or len(original_text) > max_raw:
+            continue
+        if original_text in used_texts or match_text in used_texts:
+            continue
+        tainted = any(marker in original_text for marker in _TAINT_MARKERS)
+        if not tainted and 4 <= len(match_text) <= 30:
+            return original_text
+        if not tainted:
+            tier = 2
+        else:
+            tier = 3
+        if tier < best_tier:
+            best_tier = tier
+            best_text = original_text
+    return best_text
 
 
 def choose_bot_line(game: Game, exclude_texts: Optional[set] = None) -> Optional[str]:
@@ -125,6 +282,20 @@ def choose_bot_line(game: Game, exclude_texts: Optional[set] = None) -> Optional
     }
     if exclude_texts:
         used_texts |= set(exclude_texts)
+
+    bind = db.session.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    if dialect in ("mysql", "mariadb"):
+        keyword_id = (
+            db.session.query(Keyword.id).filter(Keyword.character == game.keyword).scalar()
+        )
+        if keyword_id is not None:
+            sampled = _choose_bot_line_sampled(
+                keyword_id, used_ids, used_texts, max_raw, max_hanzi
+            )
+            if sampled is not None:
+                return sampled
+
     base = (
         db.session.query(PoemLine.original_text)
         .join(PoemLineKeyword, PoemLineKeyword.poem_line_id == PoemLine.id)
@@ -147,8 +318,6 @@ def choose_bot_line(game: Game, exclude_texts: Optional[set] = None) -> Optional
         clean = clean.filter(~PoemLine.original_text.contains(marker))
 
     def _random_order():
-        bind = db.session.get_bind()
-        dialect = bind.dialect.name if bind is not None else ""
         return func.rand() if dialect in ("mysql", "mariadb") else func.random()
 
     row = (

@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2 class="page-title">诗词库</h2>
-        <p class="page-subtitle">九万余首古诗词，支持多条件检索与用户投稿</p>
+        <p class="page-subtitle">百余万首古诗词，支持多条件检索与用户投稿</p>
       </div>
       <div class="head-actions">
         <el-button type="primary" :icon="DocumentAdd" @click="$router.push('/poems/mine')">添加诗词</el-button>

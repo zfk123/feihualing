@@ -185,7 +185,13 @@ def _leave_locked(room: GameRoom, user_id: int, now):
         db.session.query(GamePlayer).filter_by(room_id=room.id)
         .order_by(GamePlayer.id).all()
     )
-    if not remaining:
+    if not remaining or all(member.user.is_bot for member in remaining):
+        # 无真人剩余（含仅剩机器人）：房间自动解散，避免出现只有机器人的等待房间。
+        if remaining:
+            for member in remaining:
+                db.session.delete(member)
+            db.session.flush()
+            db.session.expire(room, ["players"])
         room.status = RoomStatus.CLOSED.value
         room.updated_at = now
         db.session.flush()

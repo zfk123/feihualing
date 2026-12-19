@@ -16,9 +16,11 @@ backend/data/avatars/
 *.sqlite
 *.sqlite3
 
-# 下载的原始数据（可由 scripts/download_poetry.py 还原）
+# 下载的原始数据（可由 scripts/download_poetry.py / download_poetry1.py 还原）
 backend/data/raw/chinese-poetry/
 backend/data/raw/manifest.json
+backend/data/raw/poetry-1/
+backend/data/raw/poetry1_manifest.json
 
 # Node / 前端构建
 frontend/node_modules/

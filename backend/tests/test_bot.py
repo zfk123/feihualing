@@ -3,7 +3,7 @@ import time
 import pytest
 
 from app.extensions import db
-from app.models import Game, GameMove, GamePlayer, Keyword, Poem, PoemLine, PoemLineKeyword, User
+from app.models import Game, GameMove, GamePlayer, GameRoom, Keyword, Poem, PoemLine, PoemLineKeyword, User
 from app.services import bot_service, game_service, room_service
 from app.utils.clock import utcnow
 from tests.helpers import auth, create_user, make_room, seed_poems, submit
@@ -345,3 +345,109 @@ def test_scheduler_runs_when_bot_starts_first(bot_env, monkeypatch):
     db_game = db.session.get(Game, game_id)
     assert db_game.current_player_id == bot_env["uid"]
     assert db_game.turn_number == 2
+
+
+# ---------- 机器人账号复用与定时清理 ----------
+
+def test_add_bot_reuses_idle_bot_and_leaving_dissolves_room(bot_env):
+    """真人离开仅剩机器人的等待房间时房间解散；新房间优先复用空闲机器人账号。"""
+    client, token = bot_env["client"], bot_env["token"]
+    room = _create_room_with_bot(bot_env, room_name="复用测试一")
+    bot = [p for p in room["players"] if p["is_bot"]][0]
+    resp = client.post(f"/api/rooms/{room['id']}/leave", headers=auth(token))
+    assert resp.get_json()["code"] == 0, resp.get_json()
+    db.session.expire_all()
+    assert db.session.query(GameRoom).filter_by(id=room["id"]).count() == 0
+    assert db.session.query(GamePlayer).filter_by(room_id=room["id"]).count() == 0
+    assert db.session.get(User, bot["id"]) is not None
+
+    bot_env["clock"].advance(30)
+    room2 = _create_room_with_bot(bot_env, room_name="复用测试二")
+    bot2 = [p for p in room2["players"] if p["is_bot"]][0]
+    assert bot2["id"] == bot["id"]
+    assert bot2["username"] == bot["username"]
+    assert db.session.query(User).filter_by(is_bot=True).count() == 1
+
+
+def test_cleanup_inactive_bots_removes_only_stale_orphans(bot_env, monkeypatch):
+    """清理任务只删除超期且无任何对局/房间关联的机器人账号，保护活跃与历史账号。"""
+    from datetime import timedelta
+
+    client, token = bot_env["client"], bot_env["token"]
+    now = bot_env["clock"].current
+
+    # 等待房间中的机器人（活跃）
+    room_waiting = _create_room_with_bot(bot_env, room_name="等待中的房间")
+    waiting_bot_id = [p for p in room_waiting["players"] if p["is_bot"]][0]["id"]
+
+    # 另一间等待房间的机器人（稍后进入历史对局）
+    room_history = _create_room_with_bot(bot_env, room_name="历史对局房间")
+    history_bot_id = [p for p in room_history["players"] if p["is_bot"]][0]["id"]
+
+    # 两间房间的机器人都占座时再开一间，必然新建机器人；随后真人离开形成孤儿机器人
+    room_orphan = _create_room_with_bot(bot_env, room_name="孤儿机器人房间")
+    orphan_bot_id = [p for p in room_orphan["players"] if p["is_bot"]][0]["id"]
+    assert orphan_bot_id != history_bot_id
+    client.post(f"/api/rooms/{room_orphan['id']}/leave", headers=auth(token))
+
+    # 结束对局，保留历史记录关联的机器人
+    game_id = _start(bot_env, room_history["id"], human_first=True, monkeypatch=monkeypatch)
+    body = submit(client, bot_env["token"], game_id, "根本不存在的诗句").get_json()
+    assert body["data"]["game"]["status"] == "FINISHED"
+
+    stale = now - timedelta(days=2)
+    for bot_id in (waiting_bot_id, history_bot_id, orphan_bot_id):
+        bot = db.session.get(User, bot_id)
+        bot.updated_at = stale
+    db.session.commit()
+
+    removed = bot_service.cleanup_inactive_bots(now=now, ttl_seconds=24 * 3600)
+    assert removed == 1
+    db.session.expire_all()
+    assert db.session.get(User, orphan_bot_id) is None
+    assert db.session.get(User, waiting_bot_id) is not None
+    assert db.session.get(User, history_bot_id) is not None
+    # 历史对局仍可正常读取，对手信息不丢失
+    detail = client.get(f"/api/games/{game_id}", headers=auth(bot_env["token"])).get_json()
+    assert detail["code"] == 0
+    assert detail["data"]["player2"]["id"] == history_bot_id
+
+
+def test_cleanup_inactive_bots_keeps_recent_and_respects_batch_limit(bot_env):
+    """未超期的孤儿机器人保留；超过批量上限时分批清理。"""
+    from datetime import timedelta
+
+    client, token = bot_env["client"], bot_env["token"]
+    now = bot_env["clock"].current
+
+    room_ids = []
+    bot_ids = []
+    # 同时开两间等待房间，确保创建两个不同的机器人账号
+    for idx in range(2):
+        room = _create_room_with_bot(bot_env, room_name=f"批量清理{idx}")
+        room_ids.append(room["id"])
+        bot_ids.append([p for p in room["players"] if p["is_bot"]][0]["id"])
+    assert len(set(bot_ids)) == 2
+
+    # 再建一个最近活跃的孤儿机器人
+    room_recent = _create_room_with_bot(bot_env, room_name="最近孤儿")
+    recent_bot_id = [p for p in room_recent["players"] if p["is_bot"]][0]["id"]
+    room_ids.append(room_recent["id"])
+    for rid in room_ids:
+        client.post(f"/api/rooms/{rid}/leave", headers=auth(token))
+
+    stale = now - timedelta(days=3)
+    for bot_id in bot_ids:
+        db.session.get(User, bot_id).updated_at = stale
+    db.session.commit()
+
+    assert bot_service.cleanup_inactive_bots(
+        now=now, ttl_seconds=24 * 3600, limit=1) == 1
+    assert bot_service.cleanup_inactive_bots(
+        now=now, ttl_seconds=24 * 3600, limit=1) == 1
+    assert bot_service.cleanup_inactive_bots(
+        now=now, ttl_seconds=24 * 3600, limit=1) == 0
+    db.session.expire_all()
+    for bot_id in bot_ids:
+        assert db.session.get(User, bot_id) is None
+    assert db.session.get(User, recent_bot_id) is not None
