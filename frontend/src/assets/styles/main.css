@@ -405,6 +405,12 @@ a:hover {
   --el-button-hover-border-color: rgba(233, 223, 200, 0.6);
 }
 
+.user-area .el-button:focus-visible {
+  outline: 2px solid #f1dfae;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(241, 223, 174, 0.22);
+}
+
 .skip-link {
   position: absolute;
   left: -9999px;

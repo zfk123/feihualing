@@ -144,7 +144,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   CircleCheck,
@@ -378,7 +378,7 @@ async function inviteBot() {
   }
 }
 
-async function leaveRoom() {
+function leaveConfirmMessage() {
   const solo = (room.value?.player_count || 0) <= 1
   let message = '确定离开房间？'
   if (isHost.value && room.value?.status === 'WAITING') {
@@ -386,15 +386,23 @@ async function leaveRoom() {
       ? '你是房主，离开后房间将自动解散，确定离开？'
       : '你是房主，离开后房主将移交给对方，确定离开？'
   }
+  return message
+}
+
+async function confirmLeaveRoom() {
   try {
-    await ElMessageBox.confirm(message, '离开房间', {
+    await ElMessageBox.confirm(leaveConfirmMessage(), '离开房间', {
       confirmButtonText: '确定离开',
       cancelButtonText: '取消',
       type: 'warning',
     })
+    return true
   } catch (e) {
-    return
+    return false
   }
+}
+
+async function leaveRoomSilently() {
   try {
     await roomApi.leave(roomId)
   } catch (e) {
@@ -402,6 +410,11 @@ async function leaveRoom() {
   }
   skipAutoLeave = true
   cleanup()
+}
+
+async function leaveRoom() {
+  if (!(await confirmLeaveRoom())) return
+  await leaveRoomSilently()
   router.push('/lobby')
 }
 
@@ -440,6 +453,18 @@ async function saveEdit() {
 }
 
 onMounted(loadRoom)
+
+onBeforeRouteLeave(async () => {
+  // 在房间等待页点击导航栏链接等路由跳转时，弹出与「离开房间」相同的确认框；
+  // 确认后退出房间再进入目标页面，取消则留在房间。
+  if (skipAutoLeave || !room.value || room.value.status !== 'WAITING' || !isMember.value) {
+    return true
+  }
+  if (!(await confirmLeaveRoom())) return false
+  await leaveRoomSilently()
+  return true
+})
+
 onBeforeUnmount(() => {
   cleanup()
   // 通过导航等方式离开等待页（而非点击“离开房间/开始游戏”）时，自动退出等待房间；
