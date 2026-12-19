@@ -30,7 +30,7 @@
 | 1104 | OLD_PASSWORD_INCORRECT | 400 | 原密码不正确 |
 | 2001 | ROOM_NOT_FOUND | 404 | 房间不存在 |
 | 2002 | ROOM_FULL | 409 | 房间人数已满 |
-| 2003 | ROOM_NOT_WAITING | 409 | 房间不在等待状态（如已开局；对局结束或解散后房间记录已删除，返回 2001） |
+| 2003 | ROOM_NOT_WAITING | 409 | 房间不在等待状态（如已开局；房间解散删除后返回 2001） |
 | 2004 | NOT_ROOM_HOST | 403 | 非房主操作 |
 | 2005 | NOT_IN_ROOM | 403 | 不在该房间中 |
 | 2006 | CANNOT_LEAVE_PLAYING | 409 | 对局进行中不可离开房间（可放弃） |
@@ -108,11 +108,11 @@
 `can_join`：当前用户可加入（本人未在该房间中；本人所在的单人等待房间展示为 `false`，前端显示「进入」）。
 
 ### GET /api/rooms/{room_id}
-响应 `data`：房间对象（含 custom_keyword、players）。房间在对局结束或解散后即被删除，此时返回 404 错误码 2001。
+响应 `data`：房间对象（含 custom_keyword、players）。对局结束后房间保留为 `WAITING` 状态供「再来一局」复用（机器人成员在结算时离座）；所有真人玩家离开或房间解散后才被删除，此时返回 404 错误码 2001。房间号按当前最小空闲正整数分配，已释放的房间号会被后续创建复用。
 
 ### POST /api/rooms/{room_id}/join
 - 已是成员 → 幂等成功返回房间对象。
-- 对局进行中（PLAYING）→ 2003；已满 → 2002；房间不存在或已结束/解散删除 → 2001。
+- 对局进行中（PLAYING）→ 2003；已满 → 2002；房间不存在或已解散删除 → 2001。
 成功后广播 `player_joined`。响应 `data`：房间对象。
 
 ### POST /api/rooms/{room_id}/leave
@@ -123,11 +123,12 @@
 成功后广播 `player_left`（`room` 为离开后的房间快照；解散时为删除前生成的 `status=CLOSED` 快照，客户端据此提示并返回大厅）。响应 `data: null`。
 补充：等待房间的成员若全部 Socket 断线（如直接关闭页面）或离开等待页，宽限期（默认 15 秒，`DISCONNECT_ROOM_GRACE_SECONDS`）后按同一规则静默离开/移交/解散删除。
 
-### POST /api/rooms/{room_id}/add-bot（人机对战）
+### POST /api/rooms/{room_id}/add-bot（邀请机器人 / 人机对战）
+创建房间后不再提供独立人机入口，也不会自动邀请机器人；由房主在等待页手动调用本接口邀请机器人入座。
 仅房主（2004）、仅 WAITING（2003）、未满员（2002）、房间不存在（2001）。
-创建一名机器人账号（`users.is_bot=1`，随机风雅昵称，如「青莲居士」「东坡居士」「易安居士」等，重名自动加数字后缀）并入座。
+创建/复用一名机器人账号（`users.is_bot=1`，随机风雅昵称，如「青莲居士」「东坡居士」「易安居士」等，重名自动加数字后缀）并入座。
 房间已有机器人时幂等返回当前房间。成功后广播 `player_joined`（player 含 `is_bot: true`）。响应 `data`：房间对象（players 中机器人带 `is_bot: true`）。
-开局后（POST /start）机器人由后端自动应战：轮到机器人行动时延时 1.5~4 秒提交一句包含令字、本局未使用过的真实诗句（经正常校验与 Socket 广播）。选句会排除超出提交长度上限（`MAX_SUBMIT_HANZI`/`MAX_SUBMIT_RAW_CHARS`）及带念白/校勘标记（□ ［ [ （ ( 【）的诗句并分层择优；若提交校验失败会自动换句重试（最多 3 次）；若该令字已无可用诗句，机器人主动放弃（RESIGNED）。
+开局后（POST /start）机器人由后端自动应战：轮到机器人行动时延时 1.5~4 秒提交一句包含令字、本局未使用过的真实诗句（经正常校验与 Socket 广播）。选句会排除超出提交长度上限（`MAX_SUBMIT_HANZI`/`MAX_SUBMIT_RAW_CHARS`）及带念白/校勘标记（□ ［ [ （ ( 【）的诗句并分层择优；若提交校验失败会自动换句重试（最多 3 次）；若该令字已无可用诗句，机器人主动放弃（RESIGNED）。对局结束时机器人成员自动离座，房间回到 WAITING；「再来一局」不会自动邀请机器人或自动开局，需房主在等待页手动邀请并点击开始。
 
 ### POST /api/rooms/{room_id}/update
 仅房主（否则 2004）、仅 WAITING（否则 2003）。请求字段任意组合：
@@ -136,7 +137,7 @@
 
 ### POST /api/rooms/{room_id}/start
 仅房主（2004），房间 WAITING 且恰好 2 人（2008）。若房间已 PLAYING 且请求者为房主 → 幂等返回当前对局。
-开局：随机可玩令字（RANDOM）或校验 custom_keyword（不在合法令字库返回 2007）；随机先手；`turn_deadline = now + timeout_seconds`；同时把房间名称写入 `games.room_name` 作为快照。房间 STATUS → PLAYING。对局结束后房间与成员记录在结算事务中一并删除（历史记录使用 `games.room_name` 快照）。广播 `game_started`（room 频道）。响应：
+开局：随机可玩令字（RANDOM）或校验 custom_keyword（不在合法令字库返回 2007）；随机先手；`turn_deadline = now + timeout_seconds`；同时把房间名称写入 `games.room_name` 作为快照。房间 STATUS → PLAYING。对局结束时移除机器人成员、保留仍在房间内的真人成员，房间回到 WAITING 供「再来一局」复用（无真人剩余才删除）；历史记录使用 `games.room_name` 快照。广播 `game_started`（room 频道）。响应：
 ```json
 { "game_id": 10, "game": { "id": 10, "room_id": 1, "keyword": "月", "current_player_id": 2,
   "player1": {"id":1,"username":"userA"}, "player2": {"id":2,"username":"userB"},
@@ -170,7 +171,7 @@
 ```
 - 访问前执行惰性超时检查（可能已转为 FINISHED）。
 - 已结束对局含 `winner_id/loser_id/end_reason/finished_at/duration_seconds` 与 `moves` 全量记录（含无效致负一手）。
-- `room_name` 来自 `games` 表的房间名称快照；对局结束/房间解散后房间记录已删除（`room_id` 仅作记录引用，`GET /api/rooms/{room_id}` 将返回 404/2001），对局详情与历史不受影响。
+- `room_name` 来自 `games` 表的房间名称快照；`room_id` 仅作记录引用（房间解散删除后 `GET /api/rooms/{room_id}` 返回 404/2001，房间号也可能被新房间复用），对局详情与历史不受影响。
 
 ### GET /api/games?page=1&page_size=10
 当前用户参与的对局，按创建时间倒序；对其中进行中的对局先做惰性超时检查。列表项：
@@ -216,6 +217,12 @@
 ```
 - 游戏已因本人 RESIGNED 结束：幂等返回已结束状态（`resigned: true` + game）。
 - 其他已结束情形 → 3003；非当前玩家 → 3004；非参与者 → 3002；超时优先（惰性检查先结算 TIMEOUT，返回 3003 带已结束信息，不覆盖）。
+
+### POST /api/games/{game_id}/rematch
+仅该局参与者（非参与者 3002）；对局须已结束（否则 3003）；原房间须仍存在且未被新房间复用、当前用户仍在房间内（房间已解散/原房间结束 2001；已离开房间 2005）。
+- 复用当前房间进入 `WAITING` 等待状态，**不会自动开局**（即使房间内已有两名玩家，也需房主调用 `POST /api/rooms/{room_id}/start`）；上一局为人机对局时残留机器人成员会被移出，不会自动邀请机器人。
+- 成功后广播 `rematch_requested`（room 频道，载荷 `{room_id, room, requested_by}`），结果页据此回到等待房间；房主可在等待页邀请机器人或点击开始游戏。
+- 若其他玩家已先在房间内开始下一局（房间 PLAYING 且存在进行中对局），幂等返回当前对局 `{started: true, game_id, game, room}`；否则响应 `{ "started": false, "game_id": null, "game": null, "room": { ...房间对象... } }`。
 
 ## 6. 错题本 API
 

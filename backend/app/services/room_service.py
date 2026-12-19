@@ -15,7 +15,7 @@ from app.models import Game, GamePlayer, GameRoom, User
 from app.models.enums import GameStatus, KeywordMode, RoomStatus
 from app.services import game_service, poem_service, socket_notify, user_service
 from app.utils.clock import to_iso, utcnow
-from app.utils.locking import room_lock
+from app.utils.locking import room_alloc_lock, room_lock
 from app.utils.validators import (
     validate_keyword_character,
     validate_room_name,
@@ -75,14 +75,21 @@ def create_room(user: User, data: dict) -> GameRoom:
         if not poem_service.is_playable_keyword(custom):
             raise APIError(Err.INVALID_KEYWORD, f"自定义令字「{custom}」不在合法令字库中，请重新输入")
     now = utcnow()
-    room = GameRoom(
-        room_name=room_name, host_id=user.id, status=WAITING, keyword_mode=mode,
-        custom_keyword=custom, timeout_seconds=timeout, created_at=now, updated_at=now,
-    )
-    db.session.add(room)
-    db.session.flush()
-    db.session.add(GamePlayer(room_id=room.id, user_id=user.id, joined_at=now))
-    db.session.commit()
+    with room_alloc_lock():
+        # 复用当前未被占用的最小房间号（已结束/解散并删除的房间号可再次使用）
+        used_ids = {rid for (rid,) in db.session.query(GameRoom.id).all()}
+        room_id = 1
+        while room_id in used_ids:
+            room_id += 1
+        room = GameRoom(
+            id=room_id, room_name=room_name, host_id=user.id, status=WAITING,
+            keyword_mode=mode, custom_keyword=custom, timeout_seconds=timeout,
+            created_at=now, updated_at=now,
+        )
+        db.session.add(room)
+        db.session.flush()
+        db.session.add(GamePlayer(room_id=room.id, user_id=user.id, joined_at=now))
+        db.session.commit()
     return room
 
 
@@ -225,6 +232,9 @@ def leave_room(user: User, room_id: int) -> Optional[GameRoom]:
             socket_notify.emit_room_event(room_id, "player_left", {
                 "room_id": room_id, "user_id": user.id, "room": snapshot,
             })
+            socket_notify.leave_user_from_room_channel(user.id, room_id)
+            if dissolved:
+                socket_notify.close_room_channel(room_id)
             return None if dissolved else db.session.get(GameRoom, room_id)
         # 遗留 FINISHED 状态房间：仅移除成员记录
         db.session.delete(gp)
@@ -234,6 +244,7 @@ def leave_room(user: User, room_id: int) -> Optional[GameRoom]:
         socket_notify.emit_room_event(room_id, "player_left", {
             "room_id": room_id, "user_id": user.id, "room": serialize_room(room),
         })
+        socket_notify.leave_user_from_room_channel(user.id, room_id)
         return room
 
 
@@ -373,6 +384,92 @@ def start_game(user: User, room_id: int) -> dict:
         socket_notify.join_user_sids_to_channel([p1_id, p2_id], socket_notify.game_channel(game.id))
         game_service.schedule_bot_move_if_needed(game.id)
         return {"game_id": game.id, "game": payload}
+
+
+def rematch_room(user: User, game_id: int) -> dict:
+    """对局结束后点击“再来一局”：复用原房间进入等待状态，由房主手动开始下一局。
+
+    - 房间内保留仍在房间的真人玩家；人机对局残留的机器人成员会被移出，不会自动邀请/开局；
+    - 若其他玩家已在房间中点击开始并进入对局，则幂等返回进行中的对局；
+    - 房间已解散或当前用户已离开房间时返回对应业务错误。
+    """
+    game = db.session.get(Game, game_id)
+    if game is None:
+        raise APIError(Err.GAME_NOT_FOUND)
+    if user.id not in (game.player1_id, game.player2_id):
+        raise APIError(Err.NOT_GAME_PARTICIPANT)
+    room_id = game.room_id
+    with room_lock(room_id):
+        game = db.session.get(Game, game_id)
+        if game is None:
+            raise APIError(Err.GAME_NOT_FOUND)
+        if game.status != GameStatus.FINISHED.value:
+            raise APIError(Err.GAME_NOT_PLAYING, "对局尚未结束")
+        room = db.session.get(GameRoom, room_id)
+        if room is None:
+            raise APIError(Err.ROOM_NOT_FOUND, "房间已解散，无法再来一局")
+        # 房间号可能已被新房间复用：若当前房间创建时间晚于本局结束时间，则原房间已结束
+        if game.finished_at and room.created_at and room.created_at > game.finished_at:
+            raise APIError(Err.ROOM_NOT_FOUND, "原房间已结束，无法再来一局")
+        member = (
+            db.session.query(GamePlayer.id)
+            .filter_by(room_id=room_id, user_id=user.id).first()
+        )
+        if member is None:
+            raise APIError(Err.NOT_IN_ROOM, "你已离开当前房间")
+
+        if room.status == PLAYING:
+            existing = (
+                db.session.query(Game)
+                .filter_by(room_id=room_id, status=GameStatus.PLAYING.value)
+                .order_by(Game.id.desc()).first()
+            )
+            if existing is not None:
+                return {
+                    "started": True, "game_id": existing.id,
+                    "game": game_service.build_game_started_payload(existing),
+                    "room": serialize_room(room),
+                }
+            raise APIError(Err.ROOM_NOT_WAITING, "房间不在等待状态")
+        if room.status != WAITING:
+            raise APIError(Err.ROOM_NOT_WAITING, "房间不在等待状态")
+
+        now = utcnow()
+        # 人机对局结束后机器人不再留在房间；再来一局只保留真人成员
+        bot_members = (
+            db.session.query(GamePlayer)
+            .join(User, User.id == GamePlayer.user_id)
+            .filter(GamePlayer.room_id == room_id, User.is_bot.is_(True)).all()
+        )
+        changed = bool(bot_members)
+        for gp in bot_members:
+            db.session.delete(gp)
+        if bot_members:
+            db.session.flush()
+            db.session.expire(room, ["players"])
+        remaining = (
+            db.session.query(GamePlayer).filter_by(room_id=room_id)
+            .order_by(GamePlayer.id).all()
+        )
+        if not remaining:
+            db.session.rollback()
+            raise APIError(Err.NOT_IN_ROOM)
+        remaining_ids = [gp.user_id for gp in remaining]
+        if room.host_id not in remaining_ids:
+            room.host_id = remaining_ids[0]
+            changed = True
+        if changed:
+            room.updated_at = now
+        db.session.commit()
+        room = db.session.get(GameRoom, room_id)
+        room_payload = serialize_room(room)
+        # 通知仍在结果页的其他玩家一起回到等待房间（不会自动开局/不会自动邀请机器人）
+        socket_notify.emit_room_event(room_id, "rematch_requested", {
+            "room_id": room_id, "room": room_payload, "requested_by": user.id,
+        })
+        return {
+            "started": False, "game_id": None, "game": None, "room": room_payload,
+        }
 
 
 def serialize_room_for_sync(room_id: int) -> Optional[dict]:

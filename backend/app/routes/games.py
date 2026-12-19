@@ -1,7 +1,7 @@
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
 
-from app.services import game_service
+from app.services import game_service, room_service
 from app.utils.auth import get_current_user
 from app.utils.request_utils import json_body
 from app.utils.responses import ok
@@ -42,3 +42,10 @@ def resign(game_id):
     data = json_body()
     envelope = game_service.resign_game(user, game_id, data.get("request_id"))
     return jsonify(envelope)
+
+
+@games_bp.post("/games/<int:game_id>/rematch")
+@jwt_required()
+def rematch(game_id):
+    user = get_current_user()
+    return ok(room_service.rematch_room(user, game_id))

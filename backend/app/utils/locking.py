@@ -38,3 +38,8 @@ def poem_catalog_lock():
 def bot_pool_lock():
     """机器人账号池串行化：分配/复用/清理机器人账号时避免同一账号重复入座。"""
     return striped_lock("bot:pool")
+
+
+def room_alloc_lock():
+    """房间号分配串行化：复用已释放的最小房间号时避免并发创建撞号。"""
+    return striped_lock("room:alloc")

@@ -2,14 +2,8 @@
   <div class="page narrow">
     <div class="page-head">
       <div>
-        <h2 class="page-title">{{ botMode ? '人机对战' : '创建房间' }}</h2>
-        <p class="page-subtitle">
-          {{
-            botMode
-              ? '创建后自动邀请机器人入座，由你开始游戏'
-              : '设置房间信息，创建后等待对手加入'
-          }}
-        </p>
+        <h2 class="page-title">创建房间</h2>
+        <p class="page-subtitle">设置房间信息，创建后等待对手加入或邀请机器人</p>
       </div>
     </div>
 
@@ -59,10 +53,10 @@
               type="primary"
               size="large"
               :loading="submitting"
-              :icon="botMode ? MagicStick : Plus"
+              :icon="Plus"
               @click="submit"
             >
-              {{ botMode ? '创建并邀请机器人' : '创建房间' }}
+              创建房间
             </el-button>
             <el-button size="large" :icon="ArrowLeft" @click="$router.push('/lobby')">返回大厅</el-button>
           </div>
@@ -72,16 +66,14 @@
       <aside class="panel aside-panel" aria-label="对局说明">
         <div class="aside-seal-row">
           <span class="keyword-seal aside-seal-sm">诗</span>
-          <h3 class="section-title">{{ botMode ? '人机对战说明' : '对局说明' }}</h3>
+          <h3 class="section-title">对局说明</h3>
         </div>
         <ol class="steps">
           <li>
             <span class="step-num">一</span>
             <div>
               <strong>创建房间</strong>
-              <p class="muted small">
-                {{ botMode ? '系统自动邀请一位机器人入座' : '创建后成为房主，等待对手加入' }}
-              </p>
+              <p class="muted small">创建后成为房主，等待对手加入或邀请机器人</p>
             </div>
           </li>
           <li>
@@ -105,15 +97,13 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, MagicStick, Plus } from '@element-plus/icons-vue'
+import { ArrowLeft, Plus } from '@element-plus/icons-vue'
 import { poemApi, roomApi } from '@/api'
 
-const route = useRoute()
 const router = useRouter()
-const botMode = computed(() => route.query.mode === 'bot')
 const formRef = ref()
 const submitting = ref(false)
 const timeoutOptions = [30, 45, 60, 75, 90, 105, 120]
@@ -174,16 +164,7 @@ async function submit() {
       payload.custom_keyword = form.custom_keyword.trim()
     }
     const room = await roomApi.create(payload)
-    if (botMode.value) {
-      try {
-        await roomApi.addBot(room.id)
-        ElMessage.success('房间已创建，机器人已入座')
-      } catch (e) {
-        ElMessage.warning('房间已创建，邀请机器人失败：' + (e.message || '请重试'))
-      }
-    } else {
-      ElMessage.success('房间已创建')
-    }
+    ElMessage.success('房间已创建')
     router.push(`/rooms/${room.id}`)
   } catch (e) {
     ElMessage.error(e.message || '创建房间失败')

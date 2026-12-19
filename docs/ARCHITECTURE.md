@@ -127,7 +127,8 @@
 
 - 机器人是真实 `users` 记录（`is_bot=1`，随机密码不可登录），昵称随机取自风雅名号池（青莲居士、少陵野老、东坡居士、易安居士等 40 余个，重名追加数字后缀）。
 - 账号复用与清理：`add_bot_to_room` 在 `bot_pool_lock` 内优先随机复用空闲机器人账号（未坐在任何等待/对局房间且不在 PLAYING 对局中，含仅有历史对局记录的账号）并刷新 `updated_at`，无空闲时才新建；因此用户表规模受并发机器人房间数约束。后台 sweeper 按周期调用 `bot_service.cleanup_inactive_bots`：删除超过 `BOT_INACTIVE_TTL_SECONDS`（默认 24 小时）未活跃且没有任何关联记录（房间成员/房主、对局、行动、错题、幂等记录、投稿诗词）的孤儿机器人账号；被历史对局引用的账号保留用于战绩展示。`BOT_CLEANUP_ENABLED` / `BOT_CLEANUP_INTERVAL_SECONDS` / `BOT_CLEANUP_BATCH_SIZE` 可配；真人离开仅剩机器人的等待房间时房间直接解散并移除机器人成员记录。
-- 入口：主页「人机对战」→ 复用创建房间页（`/rooms/create?mode=bot`）→ 创建成功后调用 `POST /api/rooms/{id}/add-bot`（仅房主、WAITING、未满员；已有机器人时幂等）→ 机器人自动入座等待房间；**用户点击「开始游戏」后才进入对局**（与真人房流程一致，先手仍随机）。
+- 入口：已取消独立的「人机对战」主页入口。统一由「创建房间」建房，之后在房间等待页由房主点击「邀请机器人」调用 `POST /api/rooms/{id}/add-bot`（仅房主、WAITING、未满员；已有机器人时幂等）→ 机器人入座等待房间；**用户点击「开始游戏」后才进入对局**（与真人房流程一致，先手仍随机）。
+- 对局结束：结算时移除机器人成员（机器人自动离座），房间回到 WAITING；点击「再来一局」只复用房间并回到等待页，**不会自动邀请机器人，也不会自动开局**，用户可等待其他玩家或由房主手动邀请机器人后点击「开始游戏」。
 - 自动应战：`game_service.schedule_bot_move_if_needed` 在开局与人类每次有效提交后检查：若当前行动玩家为机器人，则 `bot_scheduler.schedule_bot_move` 以 1.5~4 秒随机延时（`BOT_MOVE_DELAY_*` 可配，`BOT_AUTO_MOVE_ENABLED=0` 可关闭）在后台任务中调用 `bot_service.perform_bot_move`：
   1. 复核对局仍 PLAYING、当前玩家为机器人、未超时；
   2. `choose_bot_line` 从 `poem_line_keywords` 索引中随机取一条含本局令字、未在本局使用过的真实诗句：始终排除已用诗句 ID、已用 `matched_text` 以及超出提交长度上限（`MAX_SUBMIT_HANZI`/`MAX_SUBMIT_RAW_CHARS`）的行；分层择优——优先 4~30 汉字且不含 `□ ［ [ （ ( 【` 等念白/校勘标记的干净诗句，其次干净诗句，最后任意合法长度候选；以 `original_text` 作为提交内容；
@@ -161,23 +162,24 @@
 ### 房间 `game_rooms.status`
 
 ```
-WAITING ──(房主 start，恰好2人)──▶ PLAYING ──(对局结算)──▶ 房间与成员记录删除（历史仅存 games.room_name 快照）
+WAITING ──(房主 start，恰好2人)──▶ PLAYING ──(对局结算：移除机器人成员，保留真人成员)──▶ WAITING（复用房间再来一局，不自动开局）
    │
-   └──(所有玩家均已离开，房间无剩余成员)──▶ 自动解散：房间与成员记录删除
+   └──(所有玩家均已离开，房间无剩余真人成员)──▶ 自动解散：房间与成员记录删除，房间号可复用
 ```
 
-- 房间记录生命周期：`game_rooms` 仅保留尚未结束的等待/进行中房间；对局结算成功时在同一事务内清空该房间的 `game_players` 并删除 `game_rooms` 行；等待房间最后一名玩家离开（或断线宽限后静默离开）同样立即删除。`RoomStatus.CLOSED/FINISHED` 仅保留为历史/事件快照兼容值（解散广播中的 `player_left.room` 仍是删除前生成的 `status=CLOSED` 快照），不落库。
-- 游戏大厅只展示「恰好 1 人且 WAITING」的房间（`list_rooms` 用分组计数子查询过滤 `count == 1`），已满 2 人、进行中、已结束/解散房间均不出现。
-- `WAITING`：可加入、可离开、房主可 update（room_name/timeout_seconds/keyword_mode/custom_keyword）与 start。
+- 房间号复用：`create_room` 在 `room_alloc_lock` 内分配当前未被占用的最小正整数作为 `game_rooms.id`；房间解散删除后其房间号可被后续创建复用，不再依赖自增序列无限增长。
+- 房间记录生命周期：对局结束后保留房间用于「再来一局」——结算时在同一事务内移除机器人成员、将房间状态置回 `WAITING`，仍留在房间内的真人成员保留；点击「再来一局」（`POST /api/games/{id}/rematch`）复用同一房间并广播 `rematch_requested`，进入等待页后由房主手动点击「开始游戏」（即使房间内已有两名玩家也不会自动开局）；若对手已离开，房主可手动邀请机器人。无真人剩余时删除 `game_players` 与 `game_rooms` 行；等待房间最后一名玩家离开（或断线宽限/结果页离开自动退出）同样立即删除。`RoomStatus.CLOSED/FINISHED` 仅保留为历史/事件快照兼容值（解散广播中的 `player_left.room` 仍是删除前生成的 `status=CLOSED` 快照），不落库。
+- 游戏大厅只展示「恰好 1 人且 WAITING」的房间（`list_rooms` 用分组计数子查询过滤 `count == 1`），已满 2 人、进行中房间均不出现；人机对局结束或对手离开后余下一名真人的房间会作为等待房间展示。
+- `WAITING`：可加入、可离开、房主可 update（room_name/timeout_seconds/keyword_mode/custom_keyword）、add-bot 与 start。
 - 离开规则（自动解散）：任何成员离开（离开按钮 / 离开等待页 / Socket 断线宽限期后静默离开）时移除其成员记录：
   - 离开者是房主且仍有其他玩家 → **房主自动移交给最早加入的玩家**，房间保持 WAITING；
   - 房间已无剩余成员 → **房间自动解散并删除**（`_leave_locked` 在删除前生成快照用于广播）。
 - 离页与断线兜底：等待页 `onBeforeUnmount` 时若仍为成员且未跳转对局/未手动离开，自动调用 leave；Socket 最后一个连接断开后经 `DISCONNECT_ROOM_GRACE_SECONDS`（默认 15s）宽限期检查——若用户已无在线连接且仍在等待房间中则按离开处理（期间重连则跳过）。
 - `PLAYING`：配置锁定；成员不可 leave（业务错误，可 resign）；对局事件通过 socket 同步。
-- 对局结束（FINISHED）：结算事务内同时删除房间与成员记录，房间不再可查询（404/2001），对局历史通过 `games.room_name` 快照保留房间名称。
+- 对局结束（FINISHED）：结算事务内移除机器人成员、保留真人成员，房间回到 `WAITING`；对局历史仍通过 `games.room_name` 快照保留房间名称。结果页展示期间，玩家点击「返回大厅 / 查看游戏记录」、点击浏览器导航或组件卸载时自动调用 leave 离开房间；若所有真人离开，房间删除、房间号释放可复用。
 - 双开局：`UPDATE game_rooms SET status='PLAYING' WHERE id=? AND status='WAITING'` CAS；若房间已 PLAYING 且请求者为房主且有进行中对局 → 幂等返回该对局。
 
-### 4.10 诗词库检索性能优化
+### 4.11 诗词库检索性能优化
 
 - 后端 `poem_service.search_poems` 区分 MySQL 与 SQLite：
   - MySQL 下，长度 ≥2 的纯汉字关键词（`q/title/author/content`）先通过 `poems` 的 ngram 全文索引 `ft_poems_search (title, author, content)` 以布尔短语模式（`"关键词"`，多词 AND）缩小候选集，再保留原有列级 `LIKE` 条件做精确校验；SQLite 测试/离线库仍走原 `LIKE` 路径，语义一致；若 MySQL 库尚未执行迁移、缺少全文/覆盖索引，则自动回退到原 `LIKE` / 普通查询路径。
@@ -214,7 +216,7 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
   - SQLite 兼容层保留用于自动化测试与临时切换（`DATABASE_URL=sqlite:///...`）：连接配置 `journal_mode=WAL`、`busy_timeout=15000`、`foreign_keys=ON`、`check_same_thread=False`，pysqlite 连接事件将 `isolation_level` 设为 `None`，事务策略为**按需写事务**（`app/extensions.py`，仅对 `sqlite3.Connection` 生效，MySQL 连接上自动跳过）：逻辑事务开始时不发 `BEGIN`，读语句自动提交不占锁，事务内首条写语句前执行 `BEGIN IMMEDIATE`。
   - 锁顺序约定：业务代码在等待对局/房间分段锁之前应先结束当前数据库会话（如 `db.session.remove()`）；sweeper、重连快照、`list_my_games` 的惰性结算与机器人选句均已遵守；所有业务锁均在首次查询前获取。
   - 机器人随机选句按方言生成随机排序：MySQL 使用 `RAND()`，SQLite 使用 `RANDOM()`。
-- 分段锁 `utils/locking.py`：64 把可重入锁 `threading.RLock`，按 `("room", id)` / `("game", id)` / `"poem:catalog"` / `"bot:pool"` 取模（同一协程内允许嵌套获取，如提交持有对局锁后再进入结算）；gevent 下 monkey patch 后为协程安全锁。锁只用于串行化减少竞争，**正确性保障是事务内的条件 UPDATE（CAS）**：
+- 分段锁 `utils/locking.py`：64 把可重入锁 `threading.RLock`，按 `("room", id)` / `("game", id)` / `"poem:catalog"` / `"bot:pool"` / `"room:alloc"` 取模（同一协程内允许嵌套获取，如提交持有对局锁后再进入结算）；gevent 下 monkey patch 后为协程安全锁。锁只用于串行化减少竞争，**正确性保障是事务内的条件 UPDATE（CAS）**：
   - 开局：`rooms.status` CAS + `UNIQUE(room_id, user_id)`。
   - 提交：`UPDATE games SET current_player_id=?, turn_number=turn_number+1, turn_started_at=?, turn_deadline=? WHERE id=? AND status='PLAYING' AND turn_number=? AND current_player_id=?`，rowcount 必须为 1，否则按"已被并发提交/结束"处理：重读游戏状态，已结束返回对应业务结果，否则返回 `NOT_YOUR_TURN`/重试幂等。
   - 结算：`UPDATE games SET status='FINISHED', winner_id=?, loser_id=?, end_reason=?, finished_at=? WHERE id=? AND status='PLAYING'`，rowcount=1 的请求才写后续记录并广播。
@@ -244,6 +246,7 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 | `room_updated` | room | room 快照 |
 | `player_joined` | room | room_id, player{id,username}, room |
 | `player_left` | room | room_id, user_id, room |
+| `rematch_requested` | room | room_id, room（复用房间进入等待状态，客户端据此回到等待页）, requested_by |
 | `game_started` | room | game_id, room_id, room_name, keyword, players, player1, player2, current_player_id, timeout_seconds, turn_number, turn_started_at, turn_deadline, turn_deadline_ms, started_at |
 | `poem_submitted` | game | game_id, move（提交者、原文、matched_text、display_text、poem{title,author,dynasty}、poem_line_id、line_count、turn_number、submitted_at）, next_player_id, current_player_id, turn_number, turn_deadline, turn_deadline_ms |
 | `poem_rejected` | game | game_id, player_id, error_type, error_reason, submitted_text, game_finished:true |
@@ -256,7 +259,7 @@ PLAYING ──(settle_game: TIMEOUT/RESIGNED/INVALID_POEM/DUPLICATE_POEM/MISSING
 
 - 开局时服务器通过 `user_sids` 将双方所有在线连接加入 `game:{game_id}`。
 - 时间格式：ISO8601 UTC 字符串（`...Z`）+ `*_ms` epoch 毫秒（`server_time_ms`、`turn_deadline_ms`）；前端以 `offset = server_time_ms - Date.now()` 校准本地倒计时，归零后仅禁用输入并等待服务器结算事件，绝不本地判定胜负。
-- 连接安全：频道加入前做身份与成员校验，不能通过篡改 room_id/game_id 监听他人对局；重复连接允许多 sid 并登记，`disconnect` 清理。
+- 连接安全：频道加入前做身份与成员校验，不能通过篡改 room_id/game_id 监听他人对局；重复连接允许多 sid 并登记，`disconnect` 清理。成员通过 REST 离开房间时，服务器将其全部在线连接移出 `room:{room_id}` 频道；房间解散时关闭该房间频道，避免房间号复用后旧连接收到新房间事件。
 - `user_sids` 为进程内内存结构，假设单进程（见 §9）。
 
 ## 9. 部署形态与扩展性说明

@@ -54,6 +54,24 @@ def join_user_sids_to_channel(user_ids: Iterable[int], channel: str) -> None:
                 logger.exception("加入频道失败 sid=%s channel=%s", sid, channel)
 
 
+def leave_user_from_room_channel(user_id: int, room_id: int) -> None:
+    """成员离开房间后将其全部在线连接移出房间频道，避免复用房间号时收到新房间事件。"""
+    channel = room_channel(room_id)
+    for sid in list(_user_sids.get(user_id, set())):
+        try:
+            socketio.server.leave_room(sid, channel)
+        except Exception:  # pragma: no cover
+            logger.exception("离开频道失败 sid=%s channel=%s", sid, channel)
+
+
+def close_room_channel(room_id: int) -> None:
+    """房间解散后关闭房间频道，清理可能残留的订阅连接。"""
+    try:
+        socketio.server.close_room(room_channel(room_id))
+    except Exception:  # pragma: no cover
+        logger.exception("关闭房间频道失败 room_id=%s", room_id)
+
+
 def _stamp(payload: dict) -> dict:
     data = dict(payload)
     data.setdefault("server_time_ms", to_ms(utcnow()))

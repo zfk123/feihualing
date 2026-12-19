@@ -89,7 +89,8 @@ def test_delete_user_cascades_related_data_and_keeps_poems(env):
     assert counts["games"] >= 1
     assert counts["moves"] >= 1
     assert counts["mistakes"] >= 1
-    assert counts["rooms"] == 1 and counts["room_members"] >= 2
+    # 上一局结束后的房间保留用于“再来一局”，加上新建等待房间共 2 间
+    assert counts["rooms"] == 2 and counts["room_members"] >= 4
     assert counts["poems"] == 1
 
     alice_obj = db.session.get(User, alice["id"])

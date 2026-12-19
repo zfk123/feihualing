@@ -22,6 +22,16 @@
           </div>
         </div>
         <div class="head-actions">
+          <el-button
+            v-if="canInviteBot"
+            type="primary"
+            plain
+            :icon="MagicStick"
+            :loading="addingBot"
+            @click="inviteBot"
+          >
+            邀请机器人
+          </el-button>
           <el-button v-if="isHost" :icon="Setting" :disabled="room.status !== 'WAITING'" @click="openEdit">
             修改设置
           </el-button>
@@ -72,7 +82,7 @@
 
           <p v-if="isHost && room.player_count < 2" class="waiting-tip">
             <el-icon><InfoFilled /></el-icon>
-            <span>等待第二位玩家加入</span>
+            <span>等待第二位玩家加入，也可以点击「邀请机器人」</span>
           </p>
           <p v-else-if="isHost && hasBot" class="waiting-tip">
             <el-icon><CircleCheck /></el-icon>
@@ -141,6 +151,7 @@ import {
   Clock,
   Close,
   InfoFilled,
+  MagicStick,
   Plus,
   Setting,
   VideoPlay,
@@ -159,6 +170,7 @@ const roomId = Number(route.params.id)
 const room = ref(null)
 const loadError = ref('')
 const starting = ref(false)
+const addingBot = ref(false)
 const editVisible = ref(false)
 const saving = ref(false)
 const timeoutOptions = [30, 45, 60, 75, 90, 105, 120]
@@ -199,6 +211,10 @@ const editRules = {
 const isHost = computed(() => !!room.value && auth.userId === room.value.host?.id)
 const isMember = computed(() => !!room.value?.players?.some((p) => p.id === auth.userId))
 const hasBot = computed(() => !!room.value?.players?.some((p) => p.is_bot))
+const canInviteBot = computed(
+  () => isHost.value && room.value?.status === 'WAITING'
+    && !hasBot.value && (room.value?.player_count || 0) < 2,
+)
 
 let socket = null
 const handlers = {}
@@ -342,6 +358,23 @@ async function startGame() {
     await refreshRoom()
   } finally {
     starting.value = false
+  }
+}
+
+async function inviteBot() {
+  if (!room.value || addingBot.value) return
+  addingBot.value = true
+  try {
+    room.value = await roomApi.addBot(roomId)
+    ElMessage.success('机器人已入座')
+  } catch (e) {
+    if (e.code === 2002) ElMessage.warning('房间人数已满，无法邀请机器人')
+    else if (e.code === 2003) ElMessage.warning('当前房间状态无法邀请机器人')
+    else if (e.code === 2004) ElMessage.warning('仅房主可邀请机器人')
+    else ElMessage.error(e.message || '邀请机器人失败')
+    await refreshRoom()
+  } finally {
+    addingBot.value = false
   }
 }
 

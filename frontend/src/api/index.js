@@ -24,6 +24,7 @@ export const gameApi = {
   detail: (id) => http.get(`/games/${id}`),
   submit: (id, payload) => http.post(`/games/${id}/submit`, payload),
   resign: (id, payload) => http.post(`/games/${id}/resign`, payload),
+  rematch: (id) => http.post(`/games/${id}/rematch`),
 }
 
 export const mistakeApi = {

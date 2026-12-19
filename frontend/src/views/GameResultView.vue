@@ -19,9 +19,13 @@
           </p>
         </div>
         <div class="banner-actions">
-          <el-button type="primary" @click="$router.push('/lobby')">返回大厅</el-button>
-          <el-button @click="$router.push('/history')">查看游戏记录</el-button>
-          <el-button @click="$router.push('/rooms/create')">再来一局</el-button>
+          <el-button type="primary" :loading="leavingLoading" @click="leaveAndNavigate('/lobby')">
+            返回大厅
+          </el-button>
+          <el-button :loading="leavingLoading" @click="leaveAndNavigate('/history')">
+            查看游戏记录
+          </el-button>
+          <el-button :loading="rematchLoading" @click="rematch">再来一局</el-button>
         </div>
       </div>
 
@@ -120,11 +124,13 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { gameApi } from '@/api'
+import { ElMessage } from 'element-plus'
+import { gameApi, roomApi } from '@/api'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
+import { connectSocket } from '@/utils/socket'
 import {
   END_REASON_LABELS,
   MISTAKE_TYPE_LABELS,
@@ -137,9 +143,112 @@ const router = useRouter()
 const auth = useAuthStore()
 const gameId = Number(route.params.id)
 const game = ref(null)
+const room = ref(null)
 const errorMsg = ref('')
+const inRoom = ref(false)
+const rematchLoading = ref(false)
+const leavingLoading = ref(false)
 
 const iWon = computed(() => !!game.value && game.value.winner_id === auth.userId)
+
+let socket = null
+const handlers = {}
+let skipAutoLeave = false
+let navigating = false
+
+function cleanupSocket() {
+  if (socket) {
+    for (const [evt, fn] of Object.entries(handlers)) socket.off(evt, fn)
+    for (const key of Object.keys(handlers)) delete handlers[key]
+  }
+  socket = null
+}
+
+function applyRoom(data) {
+  if (!data || !game.value || data.id !== game.value.room_id) return
+  room.value = data
+  if (data.status === 'CLOSED') {
+    inRoom.value = false
+    return
+  }
+  inRoom.value = !!data.players?.some((p) => p.id === auth.userId)
+}
+
+function navigate(path, { replace = true } = {}) {
+  if (navigating) return
+  navigating = true
+  skipAutoLeave = true
+  cleanupSocket()
+  if (replace) router.replace(path)
+  else router.push(path)
+}
+
+function setupSocket(roomId) {
+  if (!auth.token) return
+  socket = connectSocket(auth.token)
+  handlers.connect = () => socket.emit('join_room', { room_id: roomId })
+  handlers.state_sync = (payload) => {
+    if (payload?.room) applyRoom(payload.room)
+    if (payload?.game && payload.game.status === 'PLAYING' && payload.game.room_id === roomId) {
+      navigate(`/games/${payload.game.id}`)
+    }
+  }
+  handlers.game_started = (payload) => {
+    if (payload && payload.room_id === roomId && payload.game_id) {
+      navigate(`/games/${payload.game_id}`)
+    }
+  }
+  handlers.rematch_requested = (payload) => {
+    if (payload && payload.room_id === roomId) {
+      applyRoom(payload.room)
+      navigate(`/rooms/${roomId}`)
+    }
+  }
+  handlers.room_updated = (payload) => applyRoom(payload?.room)
+  handlers.player_joined = (payload) => applyRoom(payload?.room)
+  handlers.player_left = (payload) => applyRoom(payload?.room)
+  for (const [evt, fn] of Object.entries(handlers)) socket.on(evt, fn)
+  if (socket.connected) socket.emit('join_room', { room_id: roomId })
+}
+
+async function leaveCurrentRoom() {
+  if (!game.value || !inRoom.value) return
+  const rid = game.value.room_id
+  inRoom.value = false
+  try {
+    await roomApi.leave(rid)
+  } catch (e) {
+    // 房间已解散或已离开时忽略
+  }
+}
+
+async function leaveAndNavigate(path) {
+  if (leavingLoading.value) return
+  leavingLoading.value = true
+  try {
+    await leaveCurrentRoom()
+  } finally {
+    leavingLoading.value = false
+  }
+  navigate(path, { replace: false })
+}
+
+async function rematch() {
+  if (!game.value || rematchLoading.value) return
+  rematchLoading.value = true
+  try {
+    const data = await gameApi.rematch(gameId)
+    if (data.started && data.game_id) {
+      navigate(`/games/${data.game_id}`)
+    } else {
+      navigate(`/rooms/${data.room?.id || game.value.room_id}`)
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '再来一局失败')
+  } finally {
+    rematchLoading.value = false
+  }
+}
 
 onMounted(async () => {
   try {
@@ -149,8 +258,24 @@ onMounted(async () => {
       return
     }
     game.value = data
+    try {
+      const roomData = await roomApi.detail(data.room_id)
+      applyRoom(roomData)
+      if (inRoom.value) setupSocket(data.room_id)
+    } catch (e) {
+      inRoom.value = false
+    }
   } catch (e) {
     errorMsg.value = e.message || '加载对局失败'
+  }
+})
+
+onBeforeUnmount(() => {
+  cleanupSocket()
+  if (!skipAutoLeave && game.value && inRoom.value) {
+    const rid = game.value.room_id
+    inRoom.value = false
+    roomApi.leave(rid).catch(() => {})
   }
 })
 </script>
@@ -225,6 +350,7 @@ onMounted(async () => {
   font-size: 14px;
   line-height: 1.7;
 }
+
 
 .banner-actions {
   display: flex;

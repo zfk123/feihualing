@@ -21,11 +21,6 @@
     <section aria-labelledby="entries-title">
       <h3 id="entries-title" class="section-title">功能入口</h3>
       <div class="entry-grid">
-        <router-link to="/rooms/create?mode=bot" class="entry-card panel bot-entry">
-          <span class="entry-icon"><el-icon><Cpu /></el-icon></span>
-          <h3>人机对战</h3>
-          <el-icon class="entry-arrow"><ArrowRight /></el-icon>
-        </router-link>
         <router-link to="/rooms/create" class="entry-card panel create-entry">
           <span class="entry-icon"><el-icon><Plus /></el-icon></span>
           <h3>创建房间</h3>
@@ -53,7 +48,7 @@
 </template>
 
 <script setup>
-import { ArrowRight, Cpu, DocumentAdd, Plus } from '@element-plus/icons-vue'
+import { ArrowRight, DocumentAdd, Plus } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -155,7 +150,7 @@ const auth = useAuthStore()
 
 .entry-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   margin-bottom: 24px;
 }
@@ -233,18 +228,6 @@ const auth = useAuthStore()
 .my-poems-entry .entry-icon {
   background: var(--accent-wash);
   color: var(--accent);
-}
-
-.bot-entry {
-  border-color: rgba(159, 58, 43, 0.38);
-  background: linear-gradient(155deg, #fffdf7 0%, #fbf1e8 100%);
-}
-
-.bot-entry .entry-icon {
-  background: linear-gradient(150deg, #b9543f, var(--accent));
-  color: #fff;
-  border-color: transparent;
-  box-shadow: 0 4px 10px rgba(159, 58, 43, 0.25);
 }
 
 .entry-arrow {

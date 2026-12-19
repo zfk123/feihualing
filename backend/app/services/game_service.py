@@ -187,10 +187,34 @@ def _apply_settlement(game: Game, *, reason: str, loser_id: int, now, expect_tur
     ))
     if result.rowcount != 1:
         return False
-    # 对局结束即房间关闭：清空成员并删除房间记录（大厅不再展示，也无需留存数据库；
-    # 历史记录使用 games.room_name 快照，不受影响）
-    db.session.query(GamePlayer).filter_by(room_id=game.room_id).delete(synchronize_session=False)
-    db.session.execute(delete(GameRoom).where(GameRoom.id == game.room_id))
+    # 对局结束后保留房间用于“再来一局”：移除机器人成员，房间回到等待状态；
+    # 仍在房间内的真人玩家保留成员关系；若无真人剩余则删除房间（房间号可被复用）。
+    room = db.session.get(GameRoom, game.room_id)
+    if room is not None:
+        bot_user_ids = [
+            row[0] for row in (
+                db.session.query(GamePlayer.user_id)
+                .join(User, User.id == GamePlayer.user_id)
+                .filter(GamePlayer.room_id == game.room_id, User.is_bot.is_(True)).all()
+            )
+        ]
+        if bot_user_ids:
+            db.session.query(GamePlayer).filter(
+                GamePlayer.room_id == game.room_id,
+                GamePlayer.user_id.in_(bot_user_ids),
+            ).delete(synchronize_session=False)
+        remaining = (
+            db.session.query(GamePlayer).filter_by(room_id=game.room_id)
+            .order_by(GamePlayer.id).all()
+        )
+        if remaining:
+            room.status = RoomStatus.WAITING.value
+            room.updated_at = now
+            remaining_user_ids = [gp.user_id for gp in remaining]
+            if room.host_id not in remaining_user_ids:
+                room.host_id = remaining_user_ids[0]
+        else:
+            db.session.execute(delete(GameRoom).where(GameRoom.id == room.id))
     return True
 
 

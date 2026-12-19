@@ -19,9 +19,7 @@
 
       <el-table v-loading="loading" :data="rooms">
         <template #empty>
-          <el-empty description="暂无等待中的房间" :image-size="76">
-            <el-button type="primary" :icon="Plus" @click="$router.push('/rooms/create')">创建房间</el-button>
-          </el-empty>
+          <el-empty description="暂无等待中的房间" :image-size="76" />
         </template>
         <el-table-column prop="room_name" label="房间名称" min-width="170">
           <template #default="{ row }">
