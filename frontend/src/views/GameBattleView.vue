@@ -15,6 +15,9 @@
           <div class="room-name poem-text">{{ game.room_name }}</div>
           <div class="top-meta muted small">
             第 {{ game.turn_number }} 回合 · 时限 {{ game.timeout_seconds }} 秒
+            <template v-if="game.bot_difficulty">
+              · 机器人难度：{{ BOT_DIFFICULTY_LABELS[game.bot_difficulty] || '普通' }}
+            </template>
             <el-tag v-if="game.status === 'FINISHED'" size="small" type="info" effect="plain">已结束</el-tag>
           </div>
         </div>
@@ -198,7 +201,7 @@ import { gameApi } from '@/api'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { connectSocket } from '@/utils/socket'
-import { END_REASON_LABELS, MISTAKE_TYPE_LABELS } from '@/utils/format'
+import { BOT_DIFFICULTY_LABELS, END_REASON_LABELS, MISTAKE_TYPE_LABELS } from '@/utils/format'
 import {
   startServerClock,
   stopServerClock,

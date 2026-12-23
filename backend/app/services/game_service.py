@@ -117,6 +117,7 @@ def serialize_game_detail(game: Game) -> dict:
         "room_id": game.room_id,
         "room_name": game.room_name or None,
         "keyword": game.keyword,
+        "bot_difficulty": game.bot_difficulty,
         "status": game.status,
         "player1": _user_brief(game.player1_id),
         "player2": _user_brief(game.player2_id),
@@ -148,6 +149,7 @@ def build_game_started_payload(game: Game) -> dict:
         "room_id": game.room_id,
         "room_name": game.room_name or None,
         "keyword": game.keyword,
+        "bot_difficulty": game.bot_difficulty,
         "players": [p1, p2],
         "player1": p1,
         "player2": p2,
@@ -209,6 +211,7 @@ def _apply_settlement(game: Game, *, reason: str, loser_id: int, now, expect_tur
         )
         if remaining:
             room.status = RoomStatus.WAITING.value
+            room.bot_difficulty = None
             room.updated_at = now
             remaining_user_ids = [gp.user_id for gp in remaining]
             if room.host_id not in remaining_user_ids:
@@ -673,7 +676,8 @@ def list_my_games(user: User, page: int, page_size: int):
             my_result = "WIN" if game.winner_id == user.id else "LOSE"
         items.append({
             "id": game.id, "room_id": game.room_id, "room_name": game.room_name or None,
-            "keyword": game.keyword, "status": game.status,
+            "keyword": game.keyword, "bot_difficulty": game.bot_difficulty,
+            "status": game.status,
             "opponent": _user_brief(opponent_id), "my_result": my_result,
             "winner_id": game.winner_id, "loser_id": game.loser_id, "end_reason": game.end_reason,
             "timeout_seconds": game.timeout_seconds,

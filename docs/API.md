@@ -78,6 +78,7 @@
   "id": 1, "room_name": "明月几时有", "status": "WAITING",
   "host": { "id": 1, "username": "userA", "avatar_url": null, "is_bot": false },
   "keyword_mode": "RANDOM", "custom_keyword": null,
+  "bot_difficulty": null,
   "timeout_seconds": 60,
   "players": [{ "id": 1, "username": "userA", "avatar_url": null, "is_host": true, "is_bot": false }],
   "player_count": 1, "max_players": 2,
@@ -125,21 +126,22 @@
 
 ### POST /api/rooms/{room_id}/add-bot（邀请机器人 / 人机对战）
 创建房间后不再提供独立人机入口，也不会自动邀请机器人；由房主在等待页手动调用本接口邀请机器人入座。
-仅房主（2004）、仅 WAITING（2003）、未满员（2002）、房间不存在（2001）。
-创建/复用一名机器人账号（`users.is_bot=1`，随机风雅昵称，如「青莲居士」「东坡居士」「易安居士」等，重名自动加数字后缀）并入座。
+请求可选：`{ "difficulty": "EASY" | "NORMAL" | "HARD" }`，缺省 `NORMAL`；分别对应机器人每局最多成功作答 3 / 5 / 8 句，达到上限后轮到机器人时主动认输（RESIGNED，人类获胜）。
+仅房主（2004）、仅 WAITING（2003）、未满员（2002）、房间不存在（2001）；难度非法返回 400/1000。
+创建/复用一名机器人账号（`users.is_bot=1`，随机风雅昵称，如「青莲居士」「东坡居士」「易安居士」等，重名自动加数字后缀）并入座；房间对象返回 `bot_difficulty`。
 房间已有机器人时幂等返回当前房间。成功后广播 `player_joined`（player 含 `is_bot: true`）。响应 `data`：房间对象（players 中机器人带 `is_bot: true`）。
 开局后（POST /start）机器人由后端自动应战：轮到机器人行动时延时 1.5~4 秒提交一句包含令字、本局未使用过的真实诗句（经正常校验与 Socket 广播）。选句会排除超出提交长度上限（`MAX_SUBMIT_HANZI`/`MAX_SUBMIT_RAW_CHARS`）及带念白/校勘标记（□ ［ [ （ ( 【）的诗句并分层择优；若提交校验失败会自动换句重试（最多 3 次）；若该令字已无可用诗句，机器人主动放弃（RESIGNED）。对局结束时机器人成员自动离座，房间回到 WAITING；「再来一局」不会自动邀请机器人或自动开局，需房主在等待页手动邀请并点击开始。
 
 ### POST /api/rooms/{room_id}/update
 仅房主（否则 2004）、仅 WAITING（否则 2003）。请求字段任意组合：
-`{ "room_name": "...", "timeout_seconds": 60, "keyword_mode": "CUSTOM", "custom_keyword": "月" }`
+`{ "room_name": "...", "timeout_seconds": 60, "keyword_mode": "CUSTOM", "custom_keyword": "月", "bot_difficulty": "EASY" }`（`bot_difficulty` 可在机器人已入座时修改为 EASY/NORMAL/HARD）
 切换为 CUSTOM 时必须有合法 custom_keyword（须为令字库中 `is_playable=1` 的单字，否则 2007，提示「不在合法令字库中，请重新输入」）；切回 RANDOM 清空 custom_keyword。成功后广播 `room_updated`。响应 `data`：房间对象。
 
 ### POST /api/rooms/{room_id}/start
 仅房主（2004），房间 WAITING 且恰好 2 人（2008）。若房间已 PLAYING 且请求者为房主 → 幂等返回当前对局。
-开局：随机可玩令字（RANDOM）或校验 custom_keyword（不在合法令字库返回 2007）；随机先手；`turn_deadline = now + timeout_seconds`；同时把房间名称写入 `games.room_name` 作为快照。房间 STATUS → PLAYING。对局结束时移除机器人成员、保留仍在房间内的真人成员，房间回到 WAITING 供「再来一局」复用（无真人剩余才删除）；历史记录使用 `games.room_name` 快照。广播 `game_started`（room 频道）。响应：
+开局：随机可玩令字（RANDOM）或校验 custom_keyword（不在合法令字库返回 2007）；随机先手；`turn_deadline = now + timeout_seconds`；同时把房间名称写入 `games.room_name` 作为快照，并在人机对局时把房间的 `bot_difficulty` 写入 `games.bot_difficulty` 快照（真人局为 null）。房间 STATUS → PLAYING。对局结束时移除机器人成员、保留仍在房间内的真人成员，房间回到 WAITING 供「再来一局」复用（无真人剩余才删除）；历史记录使用 `games.room_name` 快照。广播 `game_started`（room 频道）。响应：
 ```json
-{ "game_id": 10, "game": { "id": 10, "room_id": 1, "keyword": "月", "current_player_id": 2,
+{ "game_id": 10, "game": { "id": 10, "room_id": 1, "keyword": "月", "bot_difficulty": "NORMAL", "current_player_id": 2,
   "player1": {"id":1,"username":"userA"}, "player2": {"id":2,"username":"userB"},
   "timeout_seconds": 60, "turn_number": 1, "turn_started_at": "...", "turn_deadline": "...",
   "turn_deadline_ms": 1799999999999, "started_at": "...", "server_time_ms": 1799999900000 } }
@@ -151,6 +153,7 @@
 ```json
 {
   "id": 10, "room_id": 1, "room_name": "明月几时有", "keyword": "月",
+  "bot_difficulty": null,
   "status": "PLAYING",
   "player1": {"id":1,"username":"userA","is_bot":false}, "player2": {"id":2,"username":"userB","is_bot":false},
   "current_player_id": 2, "turn_number": 3,
@@ -176,7 +179,7 @@
 ### GET /api/games?page=1&page_size=10
 当前用户参与的对局，按创建时间倒序；对其中进行中的对局先做惰性超时检查。列表项：
 ```json
-{ "id": 10, "room_id": 1, "room_name": "...", "keyword": "月", "status": "FINISHED",
+{ "id": 10, "room_id": 1, "room_name": "...", "keyword": "月", "bot_difficulty": "EASY", "status": "FINISHED",
   "opponent": {"id":2,"username":"userB"}, "my_result": "WIN",
   "winner_id": 1, "loser_id": 2, "end_reason": "TIMEOUT",
   "timeout_seconds": 60, "started_at": "...", "finished_at": "...", "created_at": "..." }

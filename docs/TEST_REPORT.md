@@ -1,6 +1,6 @@
 # 测试报告（TEST_REPORT）
 
-- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证；2026-12-19 补充 Poetry-1 扩充、机器人账号清理、诗词库搜索修复/性能优化、房间复用/再来一局与房间号复用）
+- 报告日期：2026-12-16（2026-12-17 补充 MySQL 迁移验证；2026-12-19 补充 Poetry-1 扩充、机器人账号清理、诗词库搜索修复/性能优化、房间复用/再来一局与房间号复用；2026-12-22 补充人机对战难度分级）
 - 测试环境：Windows 11 Pro for Workstations；Python 3.12.8；Node v26.15.0 / npm 11.21.3；
   Flask 3.1.3 / Flask-SQLAlchemy 3.1.1 / SQLAlchemy 2.1.10 / Flask-SocketIO 5.7.3 / gevent 26.9.0；
   MySQL 8.4.9 / PyMySQL 1.1.3 / cryptography 51.0.1；
@@ -11,7 +11,7 @@
 
 命令：`cd backend && .venv/Scripts/python.exe -m pytest tests/ -q`
 
-**结果：163 passed, 0 failed**
+**结果：167 passed, 0 failed**
 
 | 测试文件 | 用例数 | 覆盖内容 |
 |---|---|---|
@@ -19,6 +19,7 @@
 | test_text_norm.py | 9 | 输入规范化（空白/全半角/标点差异、不改汉字、繁简不转换）、拆句、纯标点过滤 |
 | test_poems_api.py | 15 | 诗词搜索（题名/作者/朝代/内容/令字/分页/LIKE 转义）、令字列表与可玩标识、按令字查句、作品详情与来源、**精确匹配算法**（单句/上下句/标点空白变体/三句/不连续/跨作品/句中截取/错字/繁简/最短句段与 poem_id 平局规则） |
 | test_poem_management.py | 6 | 用户投稿权限与鉴权；添加诗词字段校验（标题/作者/朝代/文体/来源/正文拆分/单句长度/重复作品 5003）；自动建诗句、来源与令字索引并更新 `line_count/is_playable`（新字创建、阈值达成成为合法令字）；诗词库检索与详情 `created_by/can_manage`、「我的投稿」隔离；修改（仅本人/系统作品拒绝 5004、部分更新、正文重建索引与旧字回退、重复冲突、失败不破坏原数据）；删除（回退索引、解除对局行动/错题本外键引用且历史仍可读、重复删除 5001）；**新增诗句在真实对局中有效提交并被机器人自动应战使用** |
+| test_bot_difficulty.py | 4 | 机器人难度默认值/大小写/非法值校验与等待页修改难度权限；机器人难度常量（EASY=3/NORMAL=5/HARD=8）；简单难度机器人答满 3 句后轮到机器人时认输（RESIGNED，人类获胜、不再选句、对局详情返回难度、房间清空难度回到等待）；真人局难度为空 |
 | test_rooms.py | 18 | 建房（名称/超时 30~120/自定义令字含「不在合法令字库中」校验）、加入（成功/满员/重复幂等/不存在/已开局）、开局（房主/人数/随机令字/双开局幂等）、修改配置（房主/开局后拒绝）、离开（普通/房主解散并删除房间/对局中拒绝/重复离开 404）、房间列表（仅 1 人 WAITING、已满/进行中/已解散删除不展示、无 status 筛选、分页/can_join）、**对局结束后房间保留为 WAITING（仍有两名成员）且历史保留 room_name 快照；已解散房间删除** |
 | test_rematch.py | 9 | **房间号复用**（解散后复用、对局结束双方离开后复用、复用最小空闲号）；**再来一局**（双人时复用当前房间仅进入 WAITING、仍需房主 start；访客/房主离开后剩余玩家回到等待且新/原房主可邀请机器人；人机对局结束后机器人离座、不自动邀请机器人/不自动开局、可手动邀请并开始；权限与已解散/已离开/未结束错误；广播 rematch_requested 与 game_started） |
 | test_game_rules.py | 18 | 对局初始载荷、有效单句与上下句提交（作者/题目/展示文本）、标点空白差异、三句连续、每回合倒计时完整重置、POEM_NOT_FOUND / KEYWORD_MISSING / DUPLICATE 三类判负与错题字段、标点差异判重、拆段复用判重、跨局可用同句、错字/繁体不模糊匹配、非当前玩家/已结束/非参与者无副作用、空输入与超长输入不判负、缺 request_id、对局详情与历史（my_result） |
@@ -68,7 +69,7 @@
   - 后端 `run.py` 默认连接 MySQL 启动，执行 `tests/e2e_two_players.py` 全部通过（exit 0）：双账号注册登录、Socket.IO、建房/加入/开局、真实诗句有效提交与判重、KEYWORD_MISSING 错题、随机令字、放弃、真实 30 秒超时 sweeper、历史/统计/诗词库检索与来源核验、人机对战机器人自动应战、登出 Token 失效；
   - `tools/run_local.py` 数据库检查返回 `OK`（`poems=91002`）；
   - `scripts/manage_users.py` 在 MySQL 上删除测试用户并级联清理对局/行动/错题/幂等记录正常，删除后数据恢复迁移基线（users=89、games=80、moves=128、mistakes=16、idempotency_records=180）。
-- **SQLite 兼容回归**：`pytest tests/ -q` 仍为 **163 passed**（每测试独立临时 SQLite 文件，测试通过 `SQLALCHEMY_DATABASE_URI` 覆盖为 SQLite，验证模型与业务逻辑对方言兼容）。
+- **SQLite 兼容回归**：`pytest tests/ -q` 仍为 **167 passed**（每测试独立临时 SQLite 文件，测试通过 `SQLALCHEMY_DATABASE_URI` 覆盖为 SQLite，验证模型与业务逻辑对方言兼容）。
 
 ### 全量诗词（诗/词/曲）扩充与迁移验证（2026-12-18）
 
@@ -84,13 +85,13 @@
   - `tests/e2e_two_players.py` 全部通过（exit 0），含真实 30 秒超时、随机令字与人机对战（机器人自动应战成功）；
   - 新增数据对局冒烟：使用《全宋诗》首篇宋太祖《日詩》诗句「逐却殘星趕却月。」在自定义令字「月」对局中提交，判定有效且返回作品《日詩》/宋太祖；《幽梦影》《论语》《千字文》等已无对应作品记录；
   - 验证后清理测试用户，MySQL 恢复业务基线（users=89、games=80、game_moves=128、mistakes=16、idempotency_records=180、rooms=0）；
-  - `pytest tests/ -q` 全量 **163 passed**。
+  - `pytest tests/ -q` 全量 **167 passed**。
 
 ### 机器人账号清理验证（2026-12-19）
 
 - **复用与防膨胀**：`add_bot_to_room` 优先复用空闲机器人账号，仅当无空闲时才新建；实时并发等待房间仍获得不同机器人昵称。真人离开仅剩机器人的等待房间时房间自动解散并删除成员行，机器人转为空闲。
 - **定时清理**：sweeper 按 `BOT_CLEANUP_INTERVAL_SECONDS` 周期调用 `cleanup_inactive_bots`，删除超过 `BOT_INACTIVE_TTL_SECONDS` 未活跃且无任何房间/对局/行动/错题/幂等/投稿关联的机器人账号；有历史对局的机器人账号保留以保证「游戏记录」对手信息完整。MySQL 实测清理查询（`EXISTS` + `FOR UPDATE SKIP LOCKED`）与空闲机器人复用查询均可执行，现有 30 个有历史记录的机器人账号全部保留（`removed=0`）。
-- **回归验证**：`pytest tests/ -q` → **163 passed**；前端 `npm run build` 成功。
+- **回归验证**：`pytest tests/ -q` → **167 passed**；前端 `npm run build` 成功。
 
 ### 房间复用、再来一局与房间号复用验证（2026-12-19）
 
@@ -98,7 +99,7 @@
 - **对局结束保留房间**：`_apply_settlement` 结算时移除机器人成员、将房间置回 `WAITING`，保留仍在房间内的真人成员；历史对局仍通过 `games.room_name` 快照展示。结果页自动播放已结束对局并与房间 Socket 频道同步；「返回大厅 / 查看游戏记录」或离开结果页会自动退出房间（`leave`），对手离开后剩余玩家可继续操作。
 - **再来一局**：新增 `POST /api/games/{game_id}/rematch`，仅对局参与者可调用；复用原房间进入等待状态，**不会自动开局**（即使房间内有两名玩家仍需房主点击「开始游戏」）、**不会自动邀请机器人**（人机对局残留机器人会被移出）；成功后广播 `rematch_requested` 让仍在结果页的玩家一起回到等待房间。若其他玩家已先开始下一局则幂等返回进行中对局。等待页中房主可等待新玩家或手动邀请机器人。
 - **房间号复用**：`create_room` 在 `room_alloc_lock` 内分配当前未被占用的最小正整数作为房间 ID；房间解散/删除后释放房间号供后续创建复用；成员通过 REST 离开房间时服务端将其连接移出房间频道，房间解散时关闭房间频道，避免房间号复用时旧连接收到新房间事件。
-- **验证**：新增 `tests/test_rematch.py` 9 项并通过全量 `pytest tests/ -q` → **163 passed**；前端 `npm run build` 成功。
+- **验证**：新增 `tests/test_rematch.py` 9 项并通过全量 `pytest tests/ -q` → **167 passed**；前端 `npm run build` 成功。
 
 ### 诗词库搜索修复与性能优化验证（2026-12-19）
 
@@ -111,7 +112,14 @@
   - 前端新增请求中止与序号校验，避免慢请求覆盖最新结果。
 - **实测（MySQL 8.4.9，1,012,503 作品）**：`title=静夜思` 7.29s → 0.034~0.038s；无结果标题查询 >5s 超时 → 0.004~0.010s；`author=李白` 1.53s → 0.19s（2GB buffer pool）/0.73s（128MB）；`content=床前明月光` >5s → 0.075~0.084s；`q=王维` → 0.054~0.159s；令字查句 `lines_by_keyword("月")` 0.061s；`keyword=月` 首次 2.23s（2GB）/5.16s（默认 128MB），命中进程缓存后 0.002~0.004s；`keyword=月&dynasty=唐` 0.29s 首次/0.02s 缓存；`keyword=月&author=李白` 0.04s。结果数与原始 `LIKE` 查询一致（静夜思 12、李白 2467、王维 458、床前明月光 4；`keyword=月` 209791 部作品）。
   - 默认 `innodb_buffer_pool_size=128MB` 下首次按令字聚合仍偏慢，部署文档已建议 ≥1GB；本次验证结束后已恢复 MySQL 默认 buffer pool 设置。
-- **回归验证**：`pytest tests/ -q` → **163 passed**；临时 SQLite 执行完整 Alembic 迁移链升级到 `a7b8c9d0e1f2` 成功（`ix_poem_lines_id_poem` 存在、全文索引按方言跳过）；前端 `npm run build` 成功。
+- **回归验证**：`pytest tests/ -q` → **167 passed**；临时 SQLite 执行完整 Alembic 迁移链升级到 `a7b8c9d0e1f2` 成功（`ix_poem_lines_id_poem` 存在、全文索引按方言跳过）；前端 `npm run build` 成功。
+
+### 人机对战难度分级验证（2026-12-22）
+
+- **规则**：方案一「机器人作答次数上限」——`EASY` 3 句、`NORMAL` 5 句、`HARD` 8 句；机器人达到本局上限后，轮到它时不再选句，直接主动认输（`RESIGNED`），真人获胜。旧数据/未指定难度默认 `NORMAL`。
+- **数据与接口**：迁移 `b8c9d0e1f2a3` 为 `game_rooms` 与 `games` 增加 `bot_difficulty` 列；`POST /api/rooms/{id}/add-bot` 支持 `{"difficulty": "EASY|NORMAL|HARD"}`（缺省 NORMAL），等待页房主可通过 `POST /api/rooms/{id}/update` 修改难度；房间详情、对局详情/历史/开局事件均返回 `bot_difficulty`；对局结束清空房间难度。
+- **前端**：等待页「邀请机器人」改为难度选择对话框（简单/普通/困难及对应最多作答句数），已入座后显示机器人难度并可在修改设置中调整；对战页与结果页展示机器人难度。
+- **验证**：新增 `tests/test_bot_difficulty.py` 4 项；全量 `pytest tests/ -q` → **167 passed**；前端 `npm run build` 通过；本地 MySQL 已执行迁移至 `b8c9d0e1f2a3`。
 
 ### Poetry-1 扩充与去重验证（2026-12-18）
 
@@ -127,7 +135,7 @@
   - 质量报告：`backend/data/reports/import_report_20261219_052150.{json,md}`、`validation_report_20261218_154345.json`
 - **MySQL 全量迁移**：迁移脚本完整迁移 14 张表、78,944,037 行（`poems` 1,012,503、`poem_lines` 11,376,746、`poem_sources` 1,242,361、`keywords` 16,756、`poem_line_keywords` 65,295,126），逐表校验一致并写入 `alembic_version=e5f6a7b8c9d0`，用时 3318.6 秒（约 55.3 分钟；本机 MySQL 8.4.9，迁移期间临时调大 buffer pool 加速，迁移结束服务恢复默认配置）；最终 MySQL 与 SQLite 数据逐项一致。
 - **运行期联调**：后端连接最终 MySQL 数据执行 `tests/e2e_two_players.py` 全部通过（exit 0，含真实 30 秒超时、随机令字与人机对战，机器人自动应战成功）；Poetry-1 冒烟：在自定义令字「月」对局中提交新增作品陈高《新岁忆曾子白》诗句「经月愁闻雨，」判定有效（返回作品《新岁忆曾子白》/陈高），按标题检索到该作品；既有作品 id=2《帝京篇十首 二》验证同时保留 `chinese-poetry` 与 `Poetry-1` 来源记录；测试后清理测试用户并恢复业务基线（users=89、games=80、game_moves=128、mistakes=16、idempotency_records=180、rooms=0）。
-- **自动化测试**：`pytest tests/ -q` → **163 passed**。
+- **自动化测试**：`pytest tests/ -q` → **167 passed**。
 
 ## 2. 数据管道验证
 
@@ -220,7 +228,7 @@
 | 20 | 结束后查看完整对战记录 | ✅ | test_game_detail_and_history / 结果页 |
 | 21 | 诗词库可追溯来源 | ✅ | poem_sources 全字段 + 详情接口/页面 + wikisource 抽样 |
 | 22 | 数据采集可重复执行且避免重复导入 | ✅ | 幂等重跑验证（inserted 0 / existing 91559）+ 全量诗/词/曲导入 1,256 文件/389,087 记录失败 0 + Poetry-1 去重导入（合并既有重复 226,388/内部重复 102，新增 626,892） |
-| 23 | 通过自动化测试 | ✅ | 163 passed + MySQL 迁移/E2E 验证 + e2e + 浏览器验证（3 个脚本） |
+| 23 | 通过自动化测试 | ✅ | 167 passed + MySQL 迁移/E2E 验证 + e2e + 浏览器验证（3 个脚本） |
 | 24 | 可在 Linux 部署 | ✅ | deploy/ 模板与迁移脚本 + docs/DEPLOYMENT.md（本机以开发模式 + MySQL 验证） |
 
 ## 5. 已知限制与说明

@@ -16,6 +16,9 @@
           <p class="banner-sub">
             结束原因：{{ END_REASON_LABELS[game.end_reason] || game.end_reason }} ·
             本局令字「{{ game.keyword }}」
+            <template v-if="game.bot_difficulty">
+              · 机器人难度：{{ BOT_DIFFICULTY_LABELS[game.bot_difficulty] || '普通' }}
+            </template>
           </p>
         </div>
         <div class="banner-actions">
@@ -132,6 +135,7 @@ import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { connectSocket } from '@/utils/socket'
 import {
+  BOT_DIFFICULTY_LABELS,
   END_REASON_LABELS,
   MISTAKE_TYPE_LABELS,
   formatDuration,

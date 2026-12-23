@@ -87,7 +87,7 @@ SWEEPER_ENABLED=0 .venv/bin/python -m flask --app run db upgrade
 - 仓库已包含完整迁移链（`migrations/versions/`），全部兼容 MySQL 8 与 SQLite；新库执行 `db upgrade` 建全部 14 张表，后续版本升级同样执行 `db upgrade`（不清空用户与对局数据）。
 - 数据库默认字符集必须为 `utf8mb4`（`init_mysql.sql` 已指定 `utf8mb4_unicode_ci`）；MySQL 严格模式下会校验列长度，模型与迁移已处理历史超长数据（`poem_lines.match_text` 放宽至 255）。
 - MySQL 分支迁移遇到未命名外键时通过 inspector 查询实际约束名后删除；SQLite 的独立迁移连接逻辑仅用于 SQLite。
-- 检索优化迁移：`f1a2b3c4d5e6` 为 `poem_lines` 增加 `(id, poem_id)` 覆盖索引；`a7b8c9d0e1f2` 为 `poems` 增加 `ft_poems_search (title, author, content) WITH PARSER ngram` 全文索引（SQLite 跳过）。在 101 万作品规模下首次创建全文索引实测约 15 分钟（2GB buffer pool）；如需保持索引常驻内存并提升按令字聚合等检索速度，建议 MySQL `innodb_buffer_pool_size` 不低于 1GB（默认 128MB 会导致大索引随机 I/O 变慢）。
+- 检索优化迁移：`f1a2b3c4d5e6` 为 `poem_lines` 增加 `(id, poem_id)` 覆盖索引；`a7b8c9d0e1f2` 为 `poems` 增加 `ft_poems_search (title, author, content) WITH PARSER ngram` 全文索引（SQLite 跳过）；`b8c9d0e1f2a3` 为 `game_rooms`/`games` 增加 `bot_difficulty` 列（机器人难度分级）。在 101 万作品规模下首次创建全文索引实测约 15 分钟（2GB buffer pool）；如需保持索引常驻内存并提升按令字聚合等检索速度，建议 MySQL `innodb_buffer_pool_size` 不低于 1GB（默认 128MB 会导致大索引随机 I/O 变慢）。
 - CLI 命令时建议临时 `SWEEPER_ENABLED=0`，避免后台线程在命令行进程内空转。
 
 ### 4.4 诗词数据导入与 SQLite → MySQL 迁移

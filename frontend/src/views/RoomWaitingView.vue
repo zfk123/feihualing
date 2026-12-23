@@ -19,6 +19,9 @@
             </el-tag>
             <span class="meta-pill">{{ room.keyword_mode === 'CUSTOM' ? '自定义令字' : '随机令字' }}</span>
             <span class="meta-pill">每回合 {{ room.timeout_seconds }} 秒</span>
+            <span v-if="hasBot" class="meta-pill">
+              机器人难度：{{ BOT_DIFFICULTY_LABELS[room.bot_difficulty] || '普通' }}
+            </span>
           </div>
         </div>
         <div class="head-actions">
@@ -27,8 +30,7 @@
             type="primary"
             plain
             :icon="MagicStick"
-            :loading="addingBot"
-            @click="inviteBot"
+            @click="openInviteDialog"
           >
             邀请机器人
           </el-button>
@@ -64,7 +66,7 @@
                     <el-tag v-if="room.players[i - 1].id === auth.userId" size="small" effect="plain">我</el-tag>
                   </div>
                   <div class="muted small seat-sub">
-                    {{ room.players[i - 1].is_bot ? '等待房主开始' : '等待开局' }}
+                    {{ room.players[i - 1].is_bot ? `机器人 · ${BOT_DIFFICULTY_LABELS[room.bot_difficulty] || '普通'}难度，等待房主开始` : '等待开局' }}
                   </div>
                 </div>
                 <el-tag type="success" effect="plain" class="ready-tag">就绪</el-tag>
@@ -86,7 +88,7 @@
           </p>
           <p v-else-if="isHost && hasBot" class="waiting-tip">
             <el-icon><CircleCheck /></el-icon>
-            <span>机器人已就座，可以开始游戏</span>
+            <span>机器人已就座（{{ BOT_DIFFICULTY_LABELS[room.bot_difficulty] || '普通' }}难度），可以开始游戏</span>
           </p>
           <p v-else-if="!isHost && room.player_count >= 2" class="waiting-tip">
             <el-icon><Clock /></el-icon>
@@ -104,6 +106,9 @@
               <span class="keyword-seal small-seal poem-text">{{ room.custom_keyword }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="回合时限">{{ room.timeout_seconds }} 秒</el-descriptions-item>
+            <el-descriptions-item v-if="hasBot" label="机器人难度">
+              {{ BOT_DIFFICULTY_LABELS[room.bot_difficulty] || '普通' }}（每局最多作答 {{ botDifficultyMaxMoves[room.bot_difficulty] || 5 }} 句）
+            </el-descriptions-item>
             <el-descriptions-item label="创建时间">{{ formatTime(room.created_at) }}</el-descriptions-item>
           </el-descriptions>
         </section>
@@ -128,10 +133,39 @@
               <el-option v-for="sec in timeoutOptions" :key="sec" :label="`${sec} 秒`" :value="sec" />
             </el-select>
           </el-form-item>
+          <el-form-item v-if="hasBot" label="机器人难度">
+            <el-radio-group v-model="editForm.bot_difficulty">
+              <el-radio v-for="opt in botDifficultyOptions" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </el-radio>
+            </el-radio-group>
+          </el-form-item>
         </el-form>
         <template #footer>
           <el-button @click="editVisible = false">取消</el-button>
           <el-button type="primary" :loading="saving" @click="saveEdit">保存</el-button>
+        </template>
+      </el-dialog>
+
+      <el-dialog v-model="inviteVisible" title="邀请机器人" width="min(460px, 92vw)">
+        <p class="muted small invite-tip">选择机器人难度，难度决定机器人本局最多可作答的诗句数量。</p>
+        <el-radio-group v-model="inviteDifficulty" class="difficulty-list">
+          <el-radio
+            v-for="opt in botDifficultyOptions"
+            :key="opt.value"
+            :value="opt.value"
+            border
+            class="difficulty-option"
+          >
+            <span class="difficulty-text">
+              <span class="difficulty-label">{{ opt.label }}</span>
+              <span class="muted small">{{ opt.desc }}</span>
+            </span>
+          </el-radio>
+        </el-radio-group>
+        <template #footer>
+          <el-button @click="inviteVisible = false">取消</el-button>
+          <el-button type="primary" :loading="addingBot" @click="confirmInviteBot">邀请入座</el-button>
         </template>
       </el-dialog>
     </template>
@@ -160,7 +194,12 @@ import { gameApi, poemApi, roomApi } from '@/api'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/stores/auth'
 import { connectSocket } from '@/utils/socket'
-import { ROOM_STATUS_LABELS, ROOM_STATUS_TAG_TYPES, formatTime } from '@/utils/format'
+import {
+  BOT_DIFFICULTY_LABELS,
+  ROOM_STATUS_LABELS,
+  ROOM_STATUS_TAG_TYPES,
+  formatTime,
+} from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -171,10 +210,21 @@ const room = ref(null)
 const loadError = ref('')
 const starting = ref(false)
 const addingBot = ref(false)
+const inviteVisible = ref(false)
+const inviteDifficulty = ref('NORMAL')
 const editVisible = ref(false)
 const saving = ref(false)
 const timeoutOptions = [30, 45, 60, 75, 90, 105, 120]
-const editForm = reactive({ room_name: '', keyword_mode: 'RANDOM', custom_keyword: '', timeout_seconds: 60 })
+const botDifficultyOptions = [
+  { value: 'EASY', label: '简单', desc: '机器人最多答 3 句，耗尽后认输' },
+  { value: 'NORMAL', label: '普通', desc: '机器人最多答 5 句，耗尽后认输' },
+  { value: 'HARD', label: '困难', desc: '机器人最多答 8 句，耗尽后认输' },
+]
+const botDifficultyMaxMoves = { EASY: 3, NORMAL: 5, HARD: 8 }
+const editForm = reactive({
+  room_name: '', keyword_mode: 'RANDOM', custom_keyword: '',
+  timeout_seconds: 60, bot_difficulty: 'NORMAL',
+})
 const editFormRef = ref()
 const editRules = {
   room_name: [
@@ -361,12 +411,19 @@ async function startGame() {
   }
 }
 
-async function inviteBot() {
+function openInviteDialog() {
+  if (!room.value || addingBot.value) return
+  inviteDifficulty.value = 'NORMAL'
+  inviteVisible.value = true
+}
+
+async function confirmInviteBot() {
   if (!room.value || addingBot.value) return
   addingBot.value = true
   try {
-    room.value = await roomApi.addBot(roomId)
-    ElMessage.success('机器人已入座')
+    room.value = await roomApi.addBot(roomId, { difficulty: inviteDifficulty.value })
+    inviteVisible.value = false
+    ElMessage.success(`机器人已入座（${BOT_DIFFICULTY_LABELS[inviteDifficulty.value] || '普通'}）`)
   } catch (e) {
     if (e.code === 2002) ElMessage.warning('房间人数已满，无法邀请机器人')
     else if (e.code === 2003) ElMessage.warning('当前房间状态无法邀请机器人')
@@ -423,6 +480,7 @@ function openEdit() {
   editForm.keyword_mode = room.value.keyword_mode
   editForm.custom_keyword = room.value.custom_keyword || ''
   editForm.timeout_seconds = room.value.timeout_seconds
+  editForm.bot_difficulty = room.value.bot_difficulty || 'NORMAL'
   editVisible.value = true
   nextTick(() => editFormRef.value?.clearValidate())
 }
@@ -441,6 +499,9 @@ async function saveEdit() {
     }
     if (editForm.keyword_mode === 'CUSTOM') {
       payload.custom_keyword = (editForm.custom_keyword || '').trim()
+    }
+    if (hasBot.value) {
+      payload.bot_difficulty = editForm.bot_difficulty
     }
     room.value = await roomApi.update(roomId, payload)
     editVisible.value = false
@@ -615,6 +676,42 @@ onBeforeUnmount(() => {
   line-height: 1.75;
   padding-top: 12px;
   border-top: 1px dashed var(--line);
+}
+
+.invite-tip {
+  margin: 0 0 12px;
+  line-height: 1.7;
+}
+
+.difficulty-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.difficulty-option {
+  margin-right: 0;
+  width: 100%;
+  height: auto;
+  padding: 10px 14px;
+  align-items: flex-start;
+}
+
+.difficulty-option :deep(.el-radio__label) {
+  white-space: normal;
+  line-height: 1.5;
+}
+
+.difficulty-text {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.difficulty-label {
+  font-weight: 600;
+  color: var(--ink);
 }
 
 @media (max-width: 820px) {

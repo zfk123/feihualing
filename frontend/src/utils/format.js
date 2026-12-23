@@ -35,6 +35,12 @@ export const VERIFICATION_TAG_TYPES = {
   REJECTED: 'danger',
 }
 
+export const BOT_DIFFICULTY_LABELS = {
+  EASY: '简单',
+  NORMAL: '普通',
+  HARD: '困难',
+}
+
 export const ROOM_STATUS_TAG_TYPES = {
   WAITING: 'success',
   PLAYING: 'warning',

@@ -16,6 +16,8 @@ class Game(db.Model):
     room_id = Column(Integer, nullable=False)
     room_name = Column(String(30), nullable=False, default="", server_default="")
     keyword = Column(String(4), nullable=False)
+    # 人机对局时的机器人难度快照（EASY/NORMAL/HARD）；真人局为 NULL
+    bot_difficulty = Column(String(10), nullable=True)
     player1_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     player2_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     current_player_id = Column(Integer, ForeignKey("users.id"), nullable=False)

@@ -1,4 +1,5 @@
 from app.models.enums import (
+    BotDifficulty,
     EndReason,
     GameStatus,
     KeywordMode,
@@ -17,6 +18,7 @@ from app.models.token import RevokedToken
 from app.models.user import User
 
 __all__ = [
+    "BotDifficulty",
     "EndReason",
     "Game",
     "GameMove",

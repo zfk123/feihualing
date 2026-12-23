@@ -15,6 +15,8 @@ class GameRoom(db.Model):
     status = Column(String(10), nullable=False, default=RoomStatus.WAITING.value)
     keyword_mode = Column(String(10), nullable=False, default=KeywordMode.RANDOM.value)
     custom_keyword = Column(String(4), nullable=True)
+    # 邀请机器人入座时选择的难度（EASY/NORMAL/HARD）；无机器人时为空
+    bot_difficulty = Column(String(10), nullable=True)
     timeout_seconds = Column(Integer, nullable=False, default=60)
     created_at = Column(DateTime, nullable=False, default=utcnow)
     updated_at = Column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)

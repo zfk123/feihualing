@@ -128,7 +128,8 @@
 - 机器人是真实 `users` 记录（`is_bot=1`，随机密码不可登录），昵称随机取自风雅名号池（青莲居士、少陵野老、东坡居士、易安居士等 40 余个，重名追加数字后缀）。
 - 账号复用与清理：`add_bot_to_room` 在 `bot_pool_lock` 内优先随机复用空闲机器人账号（未坐在任何等待/对局房间且不在 PLAYING 对局中，含仅有历史对局记录的账号）并刷新 `updated_at`，无空闲时才新建；因此用户表规模受并发机器人房间数约束。后台 sweeper 按周期调用 `bot_service.cleanup_inactive_bots`：删除超过 `BOT_INACTIVE_TTL_SECONDS`（默认 24 小时）未活跃且没有任何关联记录（房间成员/房主、对局、行动、错题、幂等记录、投稿诗词）的孤儿机器人账号；被历史对局引用的账号保留用于战绩展示。`BOT_CLEANUP_ENABLED` / `BOT_CLEANUP_INTERVAL_SECONDS` / `BOT_CLEANUP_BATCH_SIZE` 可配；真人离开仅剩机器人的等待房间时房间直接解散并移除机器人成员记录。
 - 入口：已取消独立的「人机对战」主页入口。统一由「创建房间」建房，之后在房间等待页由房主点击「邀请机器人」调用 `POST /api/rooms/{id}/add-bot`（仅房主、WAITING、未满员；已有机器人时幂等）→ 机器人入座等待房间；**用户点击「开始游戏」后才进入对局**（与真人房流程一致，先手仍随机）。
-- 对局结束：结算时移除机器人成员（机器人自动离座），房间回到 WAITING；点击「再来一局」只复用房间并回到等待页，**不会自动邀请机器人，也不会自动开局**，用户可等待其他玩家或由房主手动邀请机器人后点击「开始游戏」。
+- 难度分级：邀请机器人时可选择 `EASY` / `NORMAL` / `HARD`，分别限制机器人每局最多成功作答 3 / 5 / 8 句（`BOT_DIFFICULTY_MAX_MOVES`）；等待房间的 `bot_difficulty` 可在等待页修改，开局时写入 `games.bot_difficulty` 快照。`perform_bot_move` 在机器人回合先统计本局该机器人 `game_moves.is_valid=1` 的数量，达到上限时不再选句，直接走 `resign_game` 主动认输（RESIGNED），真人获胜；无难度/旧数据默认 `NORMAL`。
+- 对局结束：结算时移除机器人成员（机器人自动离座）并清空房间 `bot_difficulty`，房间回到 WAITING；点击「再来一局」只复用房间并回到等待页，**不会自动邀请机器人，也不会自动开局**，用户可等待其他玩家或由房主手动邀请机器人后点击「开始游戏」。
 - 自动应战：`game_service.schedule_bot_move_if_needed` 在开局与人类每次有效提交后检查：若当前行动玩家为机器人，则 `bot_scheduler.schedule_bot_move` 以 1.5~4 秒随机延时（`BOT_MOVE_DELAY_*` 可配，`BOT_AUTO_MOVE_ENABLED=0` 可关闭）在后台任务中调用 `bot_service.perform_bot_move`：
   1. 复核对局仍 PLAYING、当前玩家为机器人、未超时；
   2. `choose_bot_line` 从 `poem_line_keywords` 索引中随机取一条含本局令字、未在本局使用过的真实诗句：始终排除已用诗句 ID、已用 `matched_text` 以及超出提交长度上限（`MAX_SUBMIT_HANZI`/`MAX_SUBMIT_RAW_CHARS`）的行；分层择优——优先 4~30 汉字且不含 `□ ［ [ （ ( 【` 等念白/校勘标记的干净诗句，其次干净诗句，最后任意合法长度候选；以 `original_text` 作为提交内容；

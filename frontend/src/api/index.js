@@ -16,7 +16,7 @@ export const roomApi = {
   leave: (id) => http.post(`/rooms/${id}/leave`),
   update: (id, payload) => http.post(`/rooms/${id}/update`, payload),
   start: (id) => http.post(`/rooms/${id}/start`),
-  addBot: (id) => http.post(`/rooms/${id}/add-bot`),
+  addBot: (id, payload = {}) => http.post(`/rooms/${id}/add-bot`, payload),
 }
 
 export const gameApi = {

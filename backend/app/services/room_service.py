@@ -12,7 +12,7 @@ from app.errors.codes import Err
 from app.errors.exceptions import APIError
 from app.extensions import db
 from app.models import Game, GamePlayer, GameRoom, User
-from app.models.enums import GameStatus, KeywordMode, RoomStatus
+from app.models.enums import BotDifficulty, GameStatus, KeywordMode, RoomStatus
 from app.services import game_service, poem_service, socket_notify, user_service
 from app.utils.clock import to_iso, utcnow
 from app.utils.locking import room_alloc_lock, room_lock
@@ -48,6 +48,7 @@ def serialize_room(room: GameRoom) -> dict:
                  "is_bot": bool(getattr(room.host, "is_bot", False))},
         "keyword_mode": room.keyword_mode,
         "custom_keyword": room.custom_keyword if room.keyword_mode == KeywordMode.CUSTOM.value else None,
+        "bot_difficulty": room.bot_difficulty,
         "timeout_seconds": room.timeout_seconds,
         "players": players,
         "player_count": len(players),
@@ -303,6 +304,10 @@ def update_room(user: User, room_id: int, data: dict) -> GameRoom:
         else:
             room.keyword_mode = KeywordMode.RANDOM.value
             room.custom_keyword = None
+        if data.get("bot_difficulty") is not None:
+            from app.services import bot_service
+
+            room.bot_difficulty = bot_service.normalize_bot_difficulty(data["bot_difficulty"])
 
         room.updated_at = utcnow()
         db.session.commit()
@@ -368,8 +373,16 @@ def start_game(user: User, room_id: int) -> dict:
 
         p1_id, p2_id = players[0].user_id, players[1].user_id
         first_player = secrets.choice([p1_id, p2_id])
+        has_bot = any(bool(getattr(gp.user, "is_bot", False)) for gp in players)
+        bot_difficulty = (
+            room.bot_difficulty
+            if room.bot_difficulty in (BotDifficulty.EASY.value, BotDifficulty.NORMAL.value,
+                                       BotDifficulty.HARD.value)
+            else BotDifficulty.NORMAL.value
+        ) if has_bot else None
         game = Game(
             room_id=room_id, room_name=room.room_name, keyword=keyword,
+            bot_difficulty=bot_difficulty,
             player1_id=p1_id, player2_id=p2_id,
             current_player_id=first_player, status=GameStatus.PLAYING.value,
             timeout_seconds=room.timeout_seconds, turn_number=1,
@@ -447,6 +460,9 @@ def rematch_room(user: User, game_id: int) -> dict:
         if bot_members:
             db.session.flush()
             db.session.expire(room, ["players"])
+        if room.bot_difficulty is not None:
+            room.bot_difficulty = None
+            changed = True
         remaining = (
             db.session.query(GamePlayer).filter_by(room_id=room_id)
             .order_by(GamePlayer.id).all()

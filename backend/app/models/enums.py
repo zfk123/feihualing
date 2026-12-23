@@ -13,6 +13,12 @@ class KeywordMode(str, Enum):
     CUSTOM = "CUSTOM"
 
 
+class BotDifficulty(str, Enum):
+    EASY = "EASY"
+    NORMAL = "NORMAL"
+    HARD = "HARD"
+
+
 class GameStatus(str, Enum):
     PLAYING = "PLAYING"
     FINISHED = "FINISHED"

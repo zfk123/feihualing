@@ -70,5 +70,6 @@ def start_room(room_id):
 def add_bot(room_id):
     user = get_current_user()
     from app.services import bot_service
-    room = bot_service.add_bot_to_room(user, room_id)
+    data = json_body()
+    room = bot_service.add_bot_to_room(user, room_id, difficulty=data.get("difficulty"))
     return ok(room_service.serialize_room(room))

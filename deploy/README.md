@@ -82,7 +82,7 @@ cd backend && .venv/Scripts/python run.py
 mysql -u feihualing -p feihualing -e "SELECT COUNT(*) FROM poems; SELECT COUNT(*) FROM poem_lines; SELECT * FROM alembic_version;"
 ```
 
-预期（完整诗/词/曲数据，含 Poetry-1 去重合并）：`poems=1012503`、`poem_lines=11376746`、`poem_sources=1242361`、`poem_line_keywords=65295126`、`keywords=16756`（可玩 10360）、`alembic_version=a7b8c9d0e1f2`。
+预期（完整诗/词/曲数据，含 Poetry-1 去重合并）：`poems=1012503`、`poem_lines=11376746`、`poem_sources=1242361`、`poem_line_keywords=65295126`、`keywords=16756`（可玩 10360）、`alembic_version=b8c9d0e1f2a3`。
 
 ## 全新构建诗词数据时的流程
 

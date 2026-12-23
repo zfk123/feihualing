@@ -17,7 +17,7 @@ from app.models import (
     Game, GameMove, GamePlayer, GameRoom, IdempotencyRecord, Keyword, Mistake,
     Poem, PoemLine, PoemLineKeyword, User,
 )
-from app.models.enums import GameStatus, RoomStatus
+from app.models.enums import BotDifficulty, GameStatus, RoomStatus
 from app.services import socket_notify
 from app.utils.clock import utcnow
 from app.utils.locking import bot_pool_lock, room_lock
@@ -37,6 +37,33 @@ BOT_NAME_POOL = [
 
 WAITING = RoomStatus.WAITING.value
 PLAYING = GameStatus.PLAYING.value
+
+# 机器人难度分级：每局最多成功作答次数，达到上限后轮到机器人时主动认输
+DEFAULT_BOT_DIFFICULTY = BotDifficulty.NORMAL.value
+BOT_DIFFICULTY_MAX_MOVES = {
+    BotDifficulty.EASY.value: 3,
+    BotDifficulty.NORMAL.value: 5,
+    BotDifficulty.HARD.value: 8,
+}
+
+
+def normalize_bot_difficulty(value) -> str:
+    """校验并规范化机器人难度；缺省为 NORMAL。"""
+    if value is None:
+        return DEFAULT_BOT_DIFFICULTY
+    if not isinstance(value, str):
+        raise APIError(Err.VALIDATION_ERROR, "机器人难度必须为 EASY、NORMAL 或 HARD")
+    normalized = value.strip().upper()
+    if not normalized:
+        return DEFAULT_BOT_DIFFICULTY
+    if normalized not in BOT_DIFFICULTY_MAX_MOVES:
+        raise APIError(Err.VALIDATION_ERROR, "机器人难度必须为 EASY、NORMAL 或 HARD")
+    return normalized
+
+
+def bot_max_moves(difficulty: Optional[str]) -> int:
+    key = difficulty if difficulty in BOT_DIFFICULTY_MAX_MOVES else DEFAULT_BOT_DIFFICULTY
+    return BOT_DIFFICULTY_MAX_MOVES[key]
 
 
 def _pick_bot_username() -> str:
@@ -103,14 +130,16 @@ def _claim_idle_bot(now) -> Optional[User]:
     return bot
 
 
-def add_bot_to_room(user: User, room_id: int) -> GameRoom:
+def add_bot_to_room(user: User, room_id: int, difficulty=None) -> GameRoom:
     """房主邀请一名随机机器人入座（仅等待中的房间；已有机器人时幂等返回）。
 
+    difficulty 为 EASY/NORMAL/HARD（缺省 NORMAL），决定机器人每局最多成功作答次数。
     优先复用空闲机器人账号（含仅保留历史对局记录的账号）；无空闲时才新建，
     因此用户表规模受并发机器人房间数约束，不会无限增长。
     """
     from app.services.room_service import serialize_room
 
+    difficulty = normalize_bot_difficulty(difficulty)
     with room_lock(room_id):
         room = db.session.get(GameRoom, room_id)
         if room is None:
@@ -132,6 +161,7 @@ def add_bot_to_room(user: User, room_id: int) -> GameRoom:
             bot = _claim_idle_bot(now)
             if bot is None:
                 bot = _create_bot_user(now)
+            room.bot_difficulty = difficulty
             db.session.add(GamePlayer(room_id=room_id, user_id=bot.id, joined_at=now))
             db.session.commit()
         room = db.session.get(GameRoom, room_id)
@@ -331,10 +361,33 @@ def choose_bot_line(game: Game, exclude_texts: Optional[set] = None) -> Optional
     return row[0] if row else None
 
 
-def perform_bot_move(game_id: int) -> bool:
-    """若当前行动玩家是机器人则自动落子（无可用诗句时认输）。返回是否执行了动作。
+def _resign_bot(bot_id: int, game_id: int, log_message: str) -> bool:
+    """机器人主动认输（无可用诗句或达到难度上限）；异常时回滚并返回 False。"""
+    from app.services import game_service
 
-    选句后若提交校验失败（例如个别超限文本），自动换句重试（最多 3 次），
+    db.session.remove()
+    bot = db.session.get(User, bot_id)
+    if bot is None:
+        return False
+    try:
+        game_service.resign_game(bot, game_id, str(uuid4()))
+        logger.info(log_message)
+        return True
+    except APIError as exc:
+        db.session.rollback()
+        logger.info("机器人认输被跳过 game_id=%s: %s", game_id, exc.message)
+        return False
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+        logger.exception("机器人认输异常 game_id=%s", game_id)
+        return False
+
+
+def perform_bot_move(game_id: int) -> bool:
+    """若当前行动玩家是机器人则自动落子（无可用诗句或达到难度上限时认输）。返回是否执行了动作。
+
+    难度分级：机器人每局最多成功作答 3/5/8 句（简单/普通/困难）；达到上限后轮到机器人时
+    直接认输。选句后若提交校验失败（例如个别超限文本），自动换句重试（最多 3 次），
     多次失败或无句可答时主动认输，避免机器人“沉默”直至超时。
     """
     from app.services import game_service
@@ -349,8 +402,28 @@ def perform_bot_move(game_id: int) -> bool:
         db.session.remove()
         return False  # 已超时：交由超时机制结算
     bot_id, bot_name = bot.id, bot.username
+    difficulty = (
+        game.bot_difficulty if game.bot_difficulty in BOT_DIFFICULTY_MAX_MOVES
+        else DEFAULT_BOT_DIFFICULTY
+    )
+    max_moves = bot_max_moves(difficulty)
+    bot_valid_count = (
+        db.session.query(func.count(GameMove.id))
+        .filter(
+            GameMove.game_id == game_id,
+            GameMove.player_id == bot_id,
+            GameMove.is_valid.is_(True),
+        ).scalar()
+        or 0
+    )
     # 先结束读取事务，避免持事务等待 submit_poem/resign_game 内部的对局锁
     db.session.remove()
+
+    if bot_valid_count >= max_moves:
+        return _resign_bot(
+            bot_id, game_id,
+            f"机器人 {bot_name} 已达难度上限（{difficulty}，最多作答 {max_moves} 句），选择认输 game_id={game_id}",
+        )
 
     tried_texts = set()
     for _attempt in range(3):
@@ -388,19 +461,7 @@ def perform_bot_move(game_id: int) -> bool:
             return False
 
     # 无可用诗句（或多次校验失败）→ 主动认输
-    db.session.remove()
-    bot = db.session.get(User, bot_id)
-    if bot is None:
-        return False
-    try:
-        game_service.resign_game(bot, game_id, str(uuid4()))
-        logger.info("机器人 %s 已无可用诗句，选择认输 game_id=%s", bot_name, game_id)
-        return True
-    except APIError as exc:
-        db.session.rollback()
-        logger.info("机器人认输被跳过 game_id=%s: %s", game_id, exc.message)
-        return False
-    except Exception:  # noqa: BLE001
-        db.session.rollback()
-        logger.exception("机器人认输异常 game_id=%s", game_id)
-        return False
+    return _resign_bot(
+        bot_id, game_id,
+        f"机器人 {bot_name} 已无可用诗句，选择认输 game_id={game_id}",
+    )
