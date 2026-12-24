@@ -147,7 +147,17 @@
         </template>
       </el-dialog>
 
-      <el-dialog v-model="inviteVisible" title="邀请机器人" width="min(460px, 92vw)">
+      <el-dialog
+        v-model="inviteVisible"
+        title="邀请机器人"
+        width="min(460px, calc(100vw - 32px))"
+        align-center
+        append-to-body
+        modal-class="invite-dialog-overlay"
+        class="invite-dialog"
+        :close-on-click-modal="!addingBot"
+        :close-on-press-escape="!addingBot"
+      >
         <p class="muted small invite-tip">选择机器人难度，难度决定机器人本局最多可作答的诗句数量。</p>
         <el-radio-group v-model="inviteDifficulty" class="difficulty-list">
           <el-radio
@@ -679,8 +689,41 @@ onBeforeUnmount(() => {
 }
 
 .invite-tip {
-  margin: 0 0 12px;
+  margin: 0 0 14px;
   line-height: 1.7;
+}
+
+/* 邀请机器人弹窗：视口居中显示，内容超出时仅滚动弹窗主体，避免底部被遮挡 */
+:global(.invite-dialog-overlay .el-overlay-dialog) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+:global(.invite-dialog-overlay .el-dialog.invite-dialog) {
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  padding: 0;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+
+:global(.invite-dialog-overlay .invite-dialog .el-dialog__header),
+:global(.invite-dialog-overlay .invite-dialog .el-dialog__footer) {
+  flex: 0 0 auto;
+}
+
+:global(.invite-dialog-overlay .invite-dialog .el-dialog__body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 22px;
 }
 
 .difficulty-list {
@@ -691,25 +734,49 @@ onBeforeUnmount(() => {
 }
 
 .difficulty-option {
-  margin-right: 0;
+  margin: 0;
   width: 100%;
   height: auto;
-  padding: 10px 14px;
+  min-height: 64px;
+  padding: 12px 14px;
   align-items: flex-start;
+  box-sizing: border-box;
+  white-space: normal;
+  transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.difficulty-option:hover {
+  border-color: var(--accent-soft);
+}
+
+.difficulty-option.is-checked {
+  background: var(--accent-wash);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(159, 58, 43, 0.1);
+}
+
+.difficulty-option :deep(.el-radio__input) {
+  margin-top: 3px;
+  flex-shrink: 0;
 }
 
 .difficulty-option :deep(.el-radio__label) {
+  padding-left: 10px;
   white-space: normal;
   line-height: 1.5;
+  min-width: 0;
 }
 
 .difficulty-text {
-  display: inline-flex;
+  display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  min-width: 0;
+  width: 100%;
 }
 
 .difficulty-label {
+  font-size: 15px;
   font-weight: 600;
   color: var(--ink);
 }
